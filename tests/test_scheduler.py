@@ -348,6 +348,23 @@ async def check_heard(cat):
     assert break_place("Stick around, we'll be right back!") == "into"
     assert break_place("And now, back to SpongeBob!") == "out" and break_place("Get yours today!") == ""
     assert break_place("We'll be right back. And now, back to the show!") == "", "says both: anywhere"
+    # pieces of shows cut out of tapes along with the commercials stay off the air
+    from app.listen import show_piece
+    import app.channels as chmod
+    other = {"cat": "other", "shows": [], "role": "", "text": "Drake! Megan's in the kitchen again. Josh, no!"}
+    assert show_piece({"id": "s", "dur": 47.3, "tags": ["nick"]}, other), "a 47 s bit of Drake & Josh"
+    assert not show_piece({"id": "s", "dur": 30.1, "tags": ["nick"]}, other), "a 30 s clip is a commercial's length"
+    assert not show_piece({"id": "s", "dur": 6.5, "tags": ["nick"]}, other), "short odd ones are bumpers and idents"
+    assert not show_piece({"id": "s", "dur": 47.3, "tags": ["nick", "bumper"]}, other)
+    assert not show_piece({"id": "s", "dur": 47.3, "tags": []}, {**other, "cat": "toy"}), "heard as a toy ad"
+    assert not show_piece({"id": "s", "dur": 47.3, "tags": []}, {**other, "cat": "promo", "shows": ["Drake & Josh"]})
+    assert not show_piece({"id": "s", "dur": 47.3, "tags": []}, None), "not heard yet: left alone"
+    some = cat.all_filler()[0]
+    chmod.show_pieces = {some["id"]}
+    try:
+        assert some["id"] not in {f["id"] for f in chmod.filler_pool(ch, cat)}, "a show piece was still on the air"
+    finally:
+        chmod.show_pieces = set()
     # when a promo can air, from what's said in it (2026-11-23 is a Monday)
     mon = time.mktime((2026, 11, 23, 0, 0, 0, 0, 0, -1))
     at = lambda d, hh: mon + d * 86400 + hh * 3600  # noqa: E731

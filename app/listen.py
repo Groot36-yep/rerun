@@ -228,6 +228,35 @@ def analyse(text: str, title: str, names: dict[str, str]) -> dict:
     return {"cat": cat, "shows": shows, "role": role}
 
 
+SHOW_PIECE_MIN = 10.0  # seconds: shorter odd-length clips are mostly bumpers and idents
+# words a commercial or promo says that a show's own dialogue rarely does
+_ADDISH = re.compile(r"\bnew\b|\bmovies?\b|\bdisney\b|\bnick(elodeon)?\b|cartoon network|abc family|\bfox\b|\bkids'? ?wb\b|"
+                     r"\bboomerang\b|\.com\b|\bdot com\b|\bwww\b|\bvisit\b|\bcall\b|\bavailable\b|\bpresents?\b|"
+                     r"\bin stores\b|\bbrought to you\b|\bsponsored\b|\bspecial\b|\btonight\b|\bweekend\b|\bdecember \d|"
+                     r"\bchristmas (day|eve)\b|\bin theaters\b|\bpremiere\b|\bholiday rush\b|\bcountdown\b", re.I)
+
+
+def show_piece(f: dict, rec: dict | None) -> bool:
+    """Whether a "commercial" is really a piece of a show: a tape of commercial breaks often keeps a little
+    of the show at each end of a break (or between fades in a broadcast), and it gets cut out along with
+    the commercials. Commercials and promos were sold in standard lengths (15, 30, 60 seconds...); a clip
+    that isn't one, isn't a bumper, and was heard saying nothing a commercial or promo says (no product,
+    no "Friday at 8", no "only on Nick") is the show."""
+    from .archive import is_standard
+    if not rec or rec.get("cat") not in ("other", None) or rec.get("shows") or rec.get("role"):
+        return False
+    if _ADDISH.search(rec.get("text") or ""):
+        return False  # "the new movie", "Toon Disney", "visit ...com": an ad or promo the kinds didn't catch
+    if "bumper" in (f.get("tags") or []):
+        return False
+    d = float(f.get("dur") or 0)
+    return d >= SHOW_PIECE_MIN and not is_standard(d)
+
+
+def show_pieces(clips: list[dict], heard: dict) -> set[str]:
+    return {f["id"] for f in clips if show_piece(f, heard.get(f["id"]))}
+
+
 def available() -> bool:
     try:
         import faster_whisper  # noqa: F401
@@ -383,6 +412,9 @@ class Listener:
             ids = {f["id"] for f in self.clips()}
             self.heard = {k: v for k, v in self.heard.items() if k in ids}
             await asyncio.to_thread(atomic_write_json, HEARD, self.heard)
+            refresh = getattr(self.app, "refresh_show_pieces", None)
+            if refresh:  # what was just heard may show some "commercials" are pieces of shows
+                refresh()
             if not self.progress["error"]:
                 self.progress["done"] = self.progress["total"]
             log.info("Listened to %s commercials (%s couldn't be heard)", self.progress["total"] - failed, failed)

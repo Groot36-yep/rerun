@@ -1899,8 +1899,8 @@ async function viewCommercials() {
   const setHidden = async (ids, hidden) => {
     try {
       await api("POST", "/api/commercials/hide", { ids, hidden });
-      data.items.forEach((a) => { if (ids.includes(a.id)) a.hidden = hidden; });
-      data.hidden = data.items.filter((a) => a.hidden).length;
+      data.items.forEach((a) => { if (ids.includes(a.id)) { a.hidden = hidden; if (!hidden && a.show_piece) { a.show_piece = false; data.show_pieces -= 1; } } });
+      data.hidden = data.items.filter((a) => a.hidden && !a.show_piece).length;
       toast(hidden ? (ids.length > 1 ? `${ids.length} commercials taken off the air` : "Taken off the air") : (ids.length > 1 ? `${ids.length} commercials back on the air` : "Back on the air"));
       render();
     } catch (x) { toast(x.message, true); }
@@ -1914,6 +1914,7 @@ async function viewCommercials() {
     h("div", { class: "ad-body" },
       h("b", { title: a.title }, a.title || "Commercial"),
       a.about && a.about.length ? h("small", { class: "muted" }, "About " + a.about.join(", ")) : null,
+      a.show_piece ? h("small", { class: "muted", title: "An odd length, and nothing a commercial or promo says in it: most likely a bit of the show the tape kept at the edge of a break. Put it back if it's a real commercial." }, "Looks like part of a show") : null,
       h("span", null, a.tags.filter((t) => !/^y\d{4}$/.test(t) && t !== "bumper").map(label).join(", ") || SOURCE_NAMES[a.source]),
       h("button", { class: "ad-remove", onclick: () => setHidden([a.id], !a.hidden) }, a.hidden ? "Put back" : "Remove")));
 
@@ -1928,6 +1929,7 @@ async function viewCommercials() {
         h("b", null, on.length.toLocaleString()),
         h("span", null, on.length === 1 ? "commercial on the air" : "commercials on the air"),
         h("p", null, [time, data.stats.dupes ? `${plural(data.stats.dupes, "duplicate copy", "duplicate copies")} kept off` : null,
+          data.show_pieces ? `${plural(data.show_pieces, "piece")} of shows kept off` : null,
           data.hidden ? `${data.hidden} removed by you` : null].filter(Boolean).join(". ") + "."),
         spaceBox),
       on.length ? h("div", { class: "ad-hero-quality" },

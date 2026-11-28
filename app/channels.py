@@ -31,6 +31,9 @@ SCIFI_GENRES = ["Science Fiction", "Sci-Fi", "Sci-Fi & Fantasy", "Fantasy"]
 HOLIDAY_CHANNEL_NAMES = {"christmas": "Christmas Channel", "halloween": "Halloween Channel"}
 # Commercials you removed on the Commercials page (ids); set by the app from config.
 hidden_filler: set[str] = set()
+# "commercials" that are really pieces of a show (see listen.show_piece), kept off the air unless you put
+# them back; set by App.refresh_show_pieces
+show_pieces: set[str] = set()
 
 CHANNEL_DEFAULTS = {
     "id": "",
@@ -141,7 +144,7 @@ def content_signature(ch: dict, holidays: dict | None = None) -> str:
     keys = ("rules", "exclude", "order", "slot_minutes", "commercials", "seed", "season", "holiday_mix", "style",
             "plan", "quick")
     blob = (json.dumps({k: ch.get(k) for k in keys}, sort_keys=True) + json.dumps(holidays or {}, sort_keys=True)
-            + ",".join(sorted(hidden_filler)) + f"|v{SCHEDULE_VERSION}")
+            + ",".join(sorted(hidden_filler)) + "|" + ",".join(sorted(show_pieces)) + f"|v{SCHEDULE_VERSION}")
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
 
@@ -238,7 +241,7 @@ def filler_pool(ch: dict, cat: Catalog) -> list[dict]:
         for x in items:
             if want and not (_lower(x.get("tags")) & want):
                 continue
-            if x["id"] in hidden_filler or x.get("dup"):
+            if x["id"] in hidden_filler or x["id"] in show_pieces or x.get("dup"):
                 continue
             if x["dur"] >= 1:
                 pool.append(x)

@@ -1185,8 +1185,10 @@ def _ad_source(app, f: dict) -> str:
 @router.get("/commercials")
 async def commercials_list(app=Depends(signed_in)):
     hidden = set(app.cfg.data.get("hidden_filler") or [])
+    show = channels_mod.show_pieces  # pieces of shows Rerun keeps off the air (see listen.show_piece)
     items = [{"id": f["id"], "title": f.get("title", ""), "dur": round(f["dur"], 1),
-              "tags": f.get("tags", []), "source": _ad_source(app, f), "hidden": f["id"] in hidden,
+              "tags": f.get("tags", []), "source": _ad_source(app, f), "hidden": f["id"] in hidden or f["id"] in show,
+              "show_piece": f["id"] in show and f["id"] not in hidden,
               "h": int(f.get("h") or 0), "q": f.get("q") or None,
               "kind": listen_mod.KIND_LABELS.get((app.listener.heard.get(f["id"]) or {}).get("cat", ""), ""),
               "about": (app.listener.heard.get(f["id"]) or {}).get("shows") or []}
@@ -1196,6 +1198,7 @@ async def commercials_list(app=Depends(signed_in)):
     on_air = [x for x in items if not x["hidden"]]
     return {"items": items, "tags": [{"name": k, "count": n} for k, n in tags.most_common()],
             "hidden": len(hidden & {x["id"] for x in items}), "labels": _tag_labels(tags),
+            "show_pieces": sum(1 for x in items if x["show_piece"]),
             "groups": {"network": [k for k in archive_mod.PROFILES if k in tags] + (["25days"] if "25days" in tags else []),
                        "era": [e for e in archive_mod.ERAS if e in tags],
                        "season": [s for s in ("christmas", "halloween", "december", "october") if s in tags],
@@ -1328,8 +1331,14 @@ async def commercials_hide(body: dict, app=Depends(signed_in)):
     hidden = set(app.cfg.data.get("hidden_filler") or [])
     hidden = hidden | ids if body.get("hidden", True) else hidden - ids
     app.cfg.data["hidden_filler"] = sorted(hidden)
+    # a piece of a show Rerun took off by itself, that you put back: it stays on (and taken off again, Rerun
+    # may judge it once more)
+    keep = set(app.cfg.data.get("keep_filler") or [])
+    keep = keep - ids if body.get("hidden", True) else keep | (ids & channels_mod.show_pieces)
+    app.cfg.data["keep_filler"] = sorted(keep)
     app.cfg.save()
     channels_mod.hidden_filler = hidden
+    app.refresh_show_pieces()
     return {"ok": True, "hidden": len(hidden)}
 
 

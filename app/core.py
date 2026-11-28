@@ -113,6 +113,7 @@ class App:
         logging.getLogger().addHandler(self.logs)
         self.ffmpeg = FFmpeg()
         self.catalog = Catalog.load()
+        self.refresh_show_pieces()
         self.scanner = Scanner(self)
         self.chapters = Chapters(self)
         self.schedules = Schedules(self)
@@ -235,8 +236,21 @@ class App:
                     asyncio.create_task(self._new_cutouts())
 
     # ---- helpers ------------------------------------------------------------------------
+    def refresh_show_pieces(self):
+        """Keep pieces of shows that were cut out of tapes along with the commercials off the air (see
+        listen.show_piece), except the ones you put back."""
+        from .listen import show_pieces
+        keep = set(self.cfg.data.get("keep_filler") or [])
+        found = show_pieces(self.catalog.all_filler(), self.listener.heard) - keep
+        if found != channels_mod.show_pieces:
+            if found - channels_mod.show_pieces:
+                log.info("Keeping %s pieces of shows off the air (cut out of tapes along with the commercials)",
+                         len(found - channels_mod.show_pieces))
+            channels_mod.show_pieces = found
+
     def set_catalog(self, cat: Catalog):
         self.catalog = cat
+        self.refresh_show_pieces()
         if self.cfg.data.get("setup_complete"):
             made = sync_auto(self.cfg.data, cat)
             self.cfg.save()

@@ -25,6 +25,7 @@ import time
 from . import archive, images, looks, onair, seasons, trivia
 from .listen import break_place
 from .scheduler import airs_now, in_season
+from . import channels as channels_mod
 from .channels import filler_pool, network_key, network_logo
 from .ffmpeg import RESOLUTIONS
 from .lineups import LINEUPS
@@ -626,7 +627,9 @@ class StreamManager:
         if not ch:
             return None
         cat = self.app.catalog
-        stamp = (id(cat), cat.scanned_at, repr(ch.get("commercials")))  # made again after a scan or an edit
+        # made again after a scan, an edit, or commercials taken off (or put back on) the air
+        stamp = (id(cat), cat.scanned_at, repr(ch.get("commercials")), len(channels_mod.hidden_filler),
+                 len(channels_mod.show_pieces))
         cached = self._pools.get(ch["id"])
         if not cached or cached[0] != stamp:
             cached = (stamp, filler_pool(ch, cat))
