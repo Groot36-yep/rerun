@@ -455,6 +455,23 @@ def check_gpu_chain():
     ff.chip_refused("/m/hi10.mkv", "[dec:h264 @ 0x5] No support for codec h264 profile 110")
     assert "-hwaccel" not in ff.media_cmd("/m/hi10.mkv", 0, 30, s, 3, True, gpu=True)
     assert "-hwaccel" in ff.media_cmd("/m/ok.mkv", 0, 30, s, 3, True, gpu=True), "one odd H.264 file took all H.264 off the chip"
+    # a picture measured out of TV range has its own black and white moved to TV black and white
+    c = ff.media_cmd("/m/ok.mkv", 0, 30, s, 3, True, gpu=True, levels=(0, 255))
+    vf = c[c.index("-vf") + 1]
+    assert "-hwaccel_output_format" not in c and "lutyuv" in vf and "0.85882" in vf and "0.87843" in vf, vf
+    c = ff.media_cmd("/m/ok.mkv", 0, 30, s, 3, True, gpu=True, levels=(16, 255))
+    vf = c[c.index("-vf") + 1]
+    assert "-16)*0.91632" in vf and "u='val'" in vf, f"a hot capture: only its brightness comes down ({vf})"
+    ff._probes["/m/vhs.avi"] = {"codec": "mjpeg", "pix_fmt": "yuvj420p", "range": ""}
+    c = ff.media_cmd("/m/vhs.avi", 0, 30, s, 3, True, gpu=True)
+    vf = c[c.index("-vf") + 1]
+    assert "out_range=tv" in vf and "setparams" not in vf, "a file that says it's full range is converted by its tag"
+    c = ff.media_cmd("/m/ok.mkv", 0, 30, s, 3, True, gpu=True)
+    assert "out_range" not in " ".join(c), "an ordinary picture was converted"
+    from app.picture import judge, points
+    assert judge([(0, 40), (2, 60), (30, 200)]) and judge([(20, 255), (16, 252), (40, 120)])
+    assert not judge([(16, 235), (18, 200), (30, 230), (16, 180)]), "a normal TV picture judged out of range"
+    assert points([(0, 40), (2, 255)]) == (0, 255) and points([(23, 254), (25, 251)]) == (16, 254)
     print("graphics chip chain: OK")
 
 
@@ -603,6 +620,11 @@ async def main():
     eps = list(dict.fromkeys(by_show.get("p2", [])))
     assert eps == sorted(eps) or eps == sorted(eps)[eps.index(min(eps)):] + sorted(eps)[:eps.index(min(eps))], eps
     general_cat = make_catalog()
+    # a collection the size of a real one (600): fresh commercials first means a small one would run out
+    # of cereal ads by mid-morning
+    base_ads = general_cat.filler.get("folder:/m/ads", [])
+    general_cat.filler["folder:/m/ads"] = [{**f, "id": f"{f['id']}x{k}", "file": f"{f['file']}.{k}"}
+                                           for k in range(5) for f in base_ads]
     for i, f in enumerate(general_cat.filler.get("folder:/m/ads", [])):
         f["title"] = (f"Kellogg's Frosted Flakes {i}" if i % 4 == 0 else f"Ford Trucks {i}")
         f["tags"] = []

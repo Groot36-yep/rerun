@@ -96,6 +96,8 @@ class App:
         self.characters = Grabber(self)
         from .listen import Listener
         self.listener = Listener(self)
+        from .picture import PictureCheck
+        self.picture = PictureCheck(self)
         channels_mod.hidden_filler = set(self.cfg.data.get("hidden_filler") or [])
         if not self.cfg.data.get("breaks_between_shows"):  # once: shows and movies play straight through
             for ch in self.cfg.data.get("channels") or []:
@@ -133,6 +135,7 @@ class App:
             asyncio.create_task(self._guard(self._daily_rescan, "daily rescan")),
             asyncio.create_task(self._guard(self._ready_logos, "logo maker")),
         ]
+        self.picture.start()  # the picture levels of commercials not checked yet (only while nobody's watching)
 
     async def stop(self):
         await self.streams.stop_all()
@@ -259,6 +262,7 @@ class App:
                 asyncio.ensure_future(self.schedules.ensure(ch, time.time() + 6 * 3600))
         asyncio.ensure_future(self.schedules.replan_missing())
         asyncio.ensure_future(self._listen_to_new())
+        self.picture.start()  # new commercials from the scan
 
     def festive(self) -> str:
         """The holiday whose badge goes on channel logos right now, if any."""

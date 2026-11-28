@@ -701,11 +701,15 @@ class StreamManager:
                 stand = self._stand_in(st.cid, {**item, "k": "f", "m": ""}, plan["offset"] + dur)
                 if stand:
                     item, src, swapped = stand[0], stand[1], True
+        def mc(*a, **k):  # a piece of a file, its picture brought to TV levels if it was measured out of range
+            pic = getattr(self.app, "picture", None)
+            return self.ffmpeg.media_cmd(*a, levels=pic.fix_for(item.get("m") or "") if pic else None, **k)
+
         has_audio = bool(item.get("a", True))
         if card_cmd:
             cmd, kind = card_cmd, "card"
         elif src:
-            cmd, kind = self.ffmpeg.media_cmd(src, item.get("in", 0) + plan["offset"], dur, s, burst, has_audio,
+            cmd, kind = mc(src, item.get("in", 0) + plan["offset"], dur, s, burst, has_audio,
                                               overlay=ov, gpu=True), "media"
         else:
             text = (st.name if (item.get("k") == "x" and not item.get("t")) or item.get("k") == "q"
@@ -757,7 +761,7 @@ class StreamManager:
                 msg = _oneline(err)
                 if kind == "media" and has_audio and "matches no streams" in msg:
                     has_audio = False
-                    cmd = self.ffmpeg.media_cmd(src, item.get("in", 0) + plan["offset"], dur, s, burst, False, hw_decode,
+                    cmd = mc(src, item.get("in", 0) + plan["offset"], dur, s, burst, False, hw_decode,
                                                 overlay=ov, gpu=True)
                     continue
                 if kind == "media" and hw_decode and "-hwaccel" in cmd and _CHIP_REFUSED.search(msg):
@@ -767,7 +771,7 @@ class StreamManager:
                     log.info("Decoding %s on the processor (the graphics chip can't decode %s)",
                              item.get("t") or src, codec or "it")
                     hw_decode = False
-                    cmd = self.ffmpeg.media_cmd(src, item.get("in", 0) + plan["offset"], dur, s, burst, has_audio, False,
+                    cmd = mc(src, item.get("in", 0) + plan["offset"], dur, s, burst, has_audio, False,
                                                 overlay=ov, gpu=True)
                     continue
                 if kind == "media" and "-hwaccel_output_format" in cmd:
@@ -775,12 +779,12 @@ class StreamManager:
                     # its pictures go through the processor, decoded on the chip where it can
                     log.info("Sizing %s on the processor (%s)", item.get("t") or src, msg[-160:] or "no details")
                     self.ffmpeg.cpu_frames_for(src)
-                    cmd = self.ffmpeg.media_cmd(src, item.get("in", 0) + plan["offset"], dur, s, burst, has_audio,
+                    cmd = mc(src, item.get("in", 0) + plan["offset"], dur, s, burst, has_audio,
                                                 hw_decode, overlay=ov, gpu=True)
                     continue
                 if kind == "media" and hw_decode and self.ffmpeg.encoder_status.get("using") not in (None, "none"):
                     hw_decode = False  # some files only decode on the processor; try that before giving up
-                    cmd = self.ffmpeg.media_cmd(src, item.get("in", 0) + plan["offset"], dur, s, burst, has_audio, False,
+                    cmd = mc(src, item.get("in", 0) + plan["offset"], dur, s, burst, has_audio, False,
                                                 overlay=ov, gpu=True)
                     continue
                 if kind == "card":
@@ -789,7 +793,7 @@ class StreamManager:
                     if stand:
                         item, src, swapped = stand[0], stand[1], True
                         has_audio = bool(item.get("a", True))
-                        cmd, kind = self.ffmpeg.media_cmd(src, item.get("in", 0) + plan["offset"], dur, s, burst,
+                        cmd, kind = mc(src, item.get("in", 0) + plan["offset"], dur, s, burst,
                                                           has_audio, hw_decode), "media"
                     else:
                         cmd, kind = self._slate(st, st.name, dur, burst), "slate"
@@ -799,7 +803,7 @@ class StreamManager:
                     log.warning("Couldn't draw over %s (%s); playing it without the logo and banners",
                                 item.get("t") or src, msg[-200:] or "unknown error")
                     ov = None
-                    cmd = self.ffmpeg.media_cmd(src, item.get("in", 0) + plan["offset"], dur, s, burst, has_audio,
+                    cmd = mc(src, item.get("in", 0) + plan["offset"], dur, s, burst, has_audio,
                                                 hw_decode, overlay=None, gpu=True)
                     continue
                 if kind == "media":
@@ -809,7 +813,7 @@ class StreamManager:
                     if stand:
                         item, src, swapped = stand[0], stand[1], True
                         has_audio = bool(item.get("a", True))
-                        cmd = self.ffmpeg.media_cmd(src, item.get("in", 0) + plan["offset"], dur, s, burst, has_audio,
+                        cmd = mc(src, item.get("in", 0) + plan["offset"], dur, s, burst, has_audio,
                                                     hw_decode)
                         continue
                     text = st.name if item.get("k") == "f" else f"{st.name}\n\nWe'll be right back"

@@ -22,6 +22,17 @@ GOP = 60
 # Kinds of video every VA-API chip decodes; when one refuses a file of these, it's that file (an odd
 # variant, like 10-bit H.264), not the kind (see FFmpeg.chip_refused)
 EVERYDAY_CODECS = {"h264", "hevc", "mpeg2video", "mpeg4", "vc1", "vp8", "vp9", "mjpeg"}
+
+
+def _to_tv_levels(black: int, white: int) -> str:
+    """A filter moving a picture's own black and white to TV black (16) and white (235). Full range
+    (0-255) gets its colour scaled the same way; a hot capture (16-255) only has its brightness touched."""
+    black, white = max(0, min(int(black), 16)), min(255, max(int(white), 235))
+    if white - black < 100:
+        return "null"
+    y = f"clip((val-{black})*{219 / (white - black):.5f}+16\\,0\\,255)"
+    uv = "clip((val-128)*0.87843+128\\,0\\,255)" if black < 8 else "val"  # 224/255: full-range colour
+    return f"format=yuv420p,lutyuv=y='{y}':u='{uv}':v='{uv}'"
 FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -103,7 +114,8 @@ class FFmpeg:
         self.gpu_why = ""
         self.cpu_frames: set[str] = set()
         self.scale_opts = ""
-        self._codecs: dict[str, str] = {}
+        self._codecs: dict[str, str] = {}  # (tests fill this in by hand; real lookups go through probe_of)
+        self._probes: dict[str, dict] = {}
         self.no_chip_files: set[str] = set()
         try:
             from .store import DATA_DIR, read_json
@@ -186,24 +198,37 @@ class FFmpeg:
     # as. Given one anyway, ffmpeg doesn't fail: it sits there making nothing. So each file's kind is
     # looked up (once) before it plays, and a kind the chip turned down once is decoded by the processor
     # from then on (remembered across restarts).
-    def codec_of(self, src: str) -> str:
-        """The video codec of a file ("h264", "av1"...), or "" if unknown (or not a local file)."""
+    def probe_of(self, src: str) -> dict:
+        """{"codec", "pix_fmt", "range"} of a file's video ("" each if unknown, or not a local file)."""
         if not src or src.startswith(("http://", "https://")):
-            return ""
-        got = self._codecs.get(src)
+            return {}
+        got = self._probes.get(src)
         if got is None:
-            got = ""
+            got = {}
             try:
                 r = subprocess.run([self.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
-                                    "stream=codec_name", "-of", "csv=p=0", "file:" + src],
+                                    "stream=codec_name,pix_fmt,color_range", "-of", "default=nw=1", "file:" + src],
                                    capture_output=True, text=True, timeout=10, errors="replace")
-                got = (r.stdout.strip().splitlines() or [""])[0].strip().lower()
-            except (OSError, subprocess.SubprocessError):
+                kv = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
+                got = {"codec": kv.get("codec_name", "").lower(), "pix_fmt": kv.get("pix_fmt", "").lower(),
+                       "range": kv.get("color_range", "").lower()}
+            except (OSError, subprocess.SubprocessError, ValueError):
                 pass
-            if len(self._codecs) > 20000:
-                self._codecs.clear()
-            self._codecs[src] = got
+            if len(self._probes) > 20000:
+                self._probes.clear()
+            self._probes[src] = got
         return got
+
+    def codec_of(self, src: str) -> str:
+        """The video codec of a file ("h264", "av1"...), or "" if unknown (or not a local file)."""
+        if src in self._codecs:
+            return self._codecs[src]
+        return self.probe_of(src).get("codec", "")
+
+    def says_full_range(self, src: str) -> bool:
+        """The file says its picture is full range (black 0, white 255): yuvj, or tagged "pc"."""
+        p = self.probe_of(src)
+        return p.get("pix_fmt", "").startswith("yuvj") or p.get("range") in ("pc", "jpeg", "full")
 
     def chip_decodes(self, src: str) -> bool:
         if self.encoder_status.get("using") not in ("vaapi", "vaapi_lp"):
@@ -355,11 +380,13 @@ class FFmpeg:
                 "-f", "mpegts", "pipe:1"]
 
     def media_cmd(self, src: str, offset: float, duration: float, s: dict, burst: float, has_audio: bool,
-                  hw_decode: bool = True, overlay: dict | None = None, gpu: bool = False) -> list[str]:
+                  hw_decode: bool = True, overlay: dict | None = None, gpu: bool = False,
+                  levels: tuple[int, int] | None = None) -> list[str]:
         """One piece of a show or commercial, as live TV. `overlay` can add the network's logo in the
         corner ("logo": a picture file) and the "Up next" banner ("banner": a picture file, shown from t0 to
         t1 seconds into the piece, fading in as it slides in from the left). Both sit inside the picture
-        itself, before any side bars are added."""
+        itself, before any side bars are added. `levels`: (black, white) the picture was measured to really
+        go to, out of TV range though the file doesn't say so (see picture.py)."""
         hw = self.encoder_status.get("using") or "none"
         W, H = RESOLUTIONS.get(s.get("resolution"), RESOLUTIONS["720p"])
         ov = overlay or {}
@@ -368,7 +395,11 @@ class FFmpeg:
         # a kind of video the chip can't decode (AV1 on chips before 2020's) is decoded by the processor:
         # tried on the chip, ffmpeg would sit there making nothing, and the channel would freeze
         hw_decode = hw_decode and self.chip_decodes(src)
-        on_chip = gpu and self.full_gpu(src, hw_decode)
+        # A picture out of TV range (black 0 / white 255, or captured too hot) is brought to TV range (16-235),
+        # or it plays blown out: by the processor. A file that says it's full range is converted by its tag;
+        # one measured out of range (`levels`) has its own black and white moved to TV black and white.
+        tagged = not levels and self.says_full_range(src)
+        on_chip = gpu and self.full_gpu(src, hw_decode) and not (levels or tagged)
         args = [self.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error",
                 *self._hw_prefix(s, hw, hw_decode, on_chip)]
         args += self._input_pacing(burst)
@@ -394,6 +425,10 @@ class FFmpeg:
                             "motion": ov.get("motion"), "place": ov.get("place")})
         banners = [b for b in banners if can and os.path.isfile(b.get("file") or "")]
         fit = f"bwdif=mode=send_frame:parity=auto:deint=interlaced,scale={W}:{H}:force_original_aspect_ratio=decrease"
+        if tagged:
+            fit = fit.replace(f"scale={W}:{H}:", f"scale={W}:{H}:in_range=pc:out_range=tv:")
+        elif levels:
+            fit = f"{_to_tv_levels(*levels)},{fit}"
         tail = f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={FPS},{self._vf_tail(hw)}"
         if on_chip:  # sized on the chip; anything drawn over it is drawn by the processor, then sent back
             fit = f"{self.gpu_fit(W, H)},hwdownload,format=nv12"

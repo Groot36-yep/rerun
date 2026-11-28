@@ -120,11 +120,12 @@ async def _render(app, ch: dict, start: float, length: float, final) -> str:
                 if stand:
                     item, src = stand
             out = os.path.join(work, f"{n:04d}.ts")
+            fix = app.picture.fix_for(item.get("m") or "") if getattr(app, "picture", None) else None  # see picture.py
             if card_cmd:
                 cmd = card_cmd
             elif src:
                 cmd = ff.media_cmd(src, item.get("in", 0) + (t - item["s"]), dur, s, None, bool(item.get("a", True)),
-                                   overlay=overlay)
+                                   overlay=overlay, levels=fix)
             else:  # the same card live TV shows
                 with open(text_file, "w", encoding="utf-8") as fh:
                     fh.write(f"{ch['name']}\n\n{item['t']}" if item.get("k") == "x" and item.get("t")
@@ -132,11 +133,11 @@ async def _render(app, ch: dict, start: float, length: float, final) -> str:
                 cmd = ff.slate_cmd(text_file, dur, s, None)
             res = await asyncio.to_thread(_run_to, cmd, out)
             if res != 0 and src:  # e.g. a file without sound: try once more with made-up silence
-                cmd = ff.media_cmd(src, item.get("in", 0) + (t - item["s"]), dur, s, None, False, overlay=overlay)
+                cmd = ff.media_cmd(src, item.get("in", 0) + (t - item["s"]), dur, s, None, False, overlay=overlay, levels=fix)
                 res = await asyncio.to_thread(_run_to, cmd, out)
             if res != 0 and src and overlay:  # as live TV does: without the logo and banners
                 log.warning("Preview: couldn't draw over %s; showing it without the logo and banners", item.get("t"))
-                cmd = ff.media_cmd(src, item.get("in", 0) + (t - item["s"]), dur, s, None, bool(item.get("a", True)))
+                cmd = ff.media_cmd(src, item.get("in", 0) + (t - item["s"]), dur, s, None, bool(item.get("a", True)), levels=fix)
                 res = await asyncio.to_thread(_run_to, cmd, out)
             if res == 0 and os.path.getsize(out) > 0:
                 pieces.append(out)

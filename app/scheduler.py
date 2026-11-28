@@ -42,6 +42,12 @@ MAX_GAP_FRACTION = 0.4    # never fill more than 40% of a block with ads
 MIN_ALIGN_GAP = 300       # ...but it's always fine to fill up to 5 minutes
 OVERFILL_MAX = 30         # a break may run this many seconds long rather than end on a filler card
 RECENT_FILLER = 40
+# A commercial that aired on the channel within this long ranks below every one that hasn't (most below
+# when it was most recent), so a big collection gets used instead of the same best matches coming round
+# every couple of hours. FRESH_WEIGHT is more than any match is worth (network, era, month, holiday...).
+FRESH_HOURS = 24.0
+FRESH_WEIGHT = 14.0
+TASTE = 1.5  # how much chance mixes up commercials that match about as well as each other
 
 
 def tz_offset(t: float) -> float:
@@ -246,6 +252,7 @@ class Builder:
         self.bumpers = [f for f in pool if "bumper" in (f.get("tags") or [])]
         self.filler = [f for f in pool if "bumper" not in (f.get("tags") or [])]
         self.min_filler = min((f["dur"] for f in self.filler), default=0)
+        self.aired: dict = self.st.setdefault("aired", {})  # {commercial id: when it last aired}
         # A network's own channel (Nickelodeon, or Boomerang built from its real lineup) shows its own
         # bumpers and logo whatever network a show first aired on; mixed channels use each show's.
         auto = network_key(ch)
@@ -585,12 +592,18 @@ class Builder:
                 continue  # "we'll be right back" / "now back to": they have their own places
             if not self._fits(f, ctx)[0]:
                 continue
-            key = (f["id"] in recent, round(f["dur"] - left), -(self._ad_score(f, ctx) if ctx else 0))
+            # the closest length first; of those, the one that aired longest ago, then the best match
+            key = (f["id"] in recent, round(f["dur"] - left), round(self._staleness(f, ctx.get("at") or 0.0)),
+                   -(self._ad_score(f, ctx) if ctx else 0) - self._rng().uniform(0, TASTE))
             if best is None or key < best[0]:
                 best = (key, f)
         if best:
-            self.st["recent"] = (self.st["recent"] + [best[1]["id"]])[-max(1, min(RECENT_FILLER, len(self.filler) // 2)):]
+            self.st["recent"] = (self.st["recent"] + [best[1]["id"]])[-max(1, self._recent_keep()):]
         return best[1] if best else None
+
+    def _recent_keep(self) -> int:
+        """How many of the last commercials played are kept off for now: more for a bigger collection."""
+        return min(max(RECENT_FILLER, len(self.filler) // 3), 400, max(0, len(self.filler) // 2))
 
     def _put(self, items: list, pos: float, f: dict) -> float:
         items.append({"s": pos, "e": pos + f["dur"], "k": "f", "m": f["id"], "in": f.get("in", 0),
@@ -640,9 +653,13 @@ class Builder:
         if self.heard:  # promos and bumpers that name a show only where they make sense
             pool = [f for f in pool if self._fits(f, ctx)[0]]
         recent_kinds = self.st.get("recent_kinds") or []
-        if ctx or self.heard:  # best matches first; the shuffle keeps equally good ones varied
-            pool.sort(key=lambda f: -(self._ad_score(f, ctx) if ctx else 0.0) - self._fits(f, ctx)[1]
-                      + (0.6 * recent_kinds.count(self._kind(f)) if self._kind(f) else 0.0))
+        at = ctx.get("at") or 0.0
+        jitter = {f["id"]: rng.uniform(0, TASTE) for f in pool}
+        # best matches first, but not always the same ones: what aired lately goes to the back, and chance
+        # mixes up the ones that match about as well as each other
+        pool.sort(key=lambda f: -(self._ad_score(f, ctx) if ctx else 0.0) - self._fits(f, ctx)[1]
+                  + (0.6 * recent_kinds.count(self._kind(f)) if self._kind(f) else 0.0)
+                  + self._staleness(f, at) - jitter[f["id"]])
         recent = set(self.st["recent"])
         chosen, used = [], set()
         remaining = seconds
@@ -699,9 +716,28 @@ class Builder:
             used.add(f["id"])
             chosen[i] = f
             remaining -= gain
-        keep = min(RECENT_FILLER, max(0, len(self.filler) // 2))
+        keep = self._recent_keep()
         self.st["recent"] = (self.st["recent"] + [f["id"] for f in chosen])[-keep:] if keep else []
         return chosen, remaining
+
+    def _staleness(self, f: dict, at: float) -> float:
+        """How far back in line a commercial goes for having aired lately: FRESH_WEIGHT just after, nothing
+        once FRESH_HOURS have passed."""
+        last = self.aired.get(f["id"])
+        if not last or not at:
+            return 0.0
+        age = (at - last) / 3600
+        return FRESH_WEIGHT * max(0.0, 1 - age / FRESH_HOURS) if age >= 0 else 0.0
+
+    def _mark_aired(self, items: list):
+        """Remember when the commercials just planned air (and forget ones from days ago)."""
+        for x in items:
+            if x.get("k") == "f" and x.get("m"):
+                self.aired[x["m"]] = x["s"]
+        if len(self.aired) > 4000:
+            newest = max(self.aired.values())
+            for k in [k for k, t in self.aired.items() if t < newest - 2 * 86400]:
+                del self.aired[k]
 
     def _plan_end(self, t: float, dur: float) -> float:
         # your limit: so many minutes a half hour of show (a 22-minute episode counts as one half hour)
@@ -786,6 +822,7 @@ class Builder:
             pos = self._put(items, pos, b)
         if final and (b or over):
             left = rest
+        self._mark_aired(items[-(len(chosen) + 2):])
         if final and left > 1.0:  # nothing fits at all: the network's logo (a station ID), see streaming
             items.append({"s": pos, "e": pos + left, "k": "x", "m": "", "in": 0, "t": ""})
             pos += left
