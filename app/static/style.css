@@ -505,6 +505,10 @@ th { font: 600 10.5px var(--caps); letter-spacing: .15em; text-transform: upperc
 .ad-hero-count > b { display: inline; font: 600 52px/1 var(--serif); font-variant-numeric: lining-nums tabular-nums; margin-right: 10px; }
 .ad-hero-count > span { font-size: 17px; color: #e9dcc0; }
 .ad-hero-count > p { margin: 10px 0 0; font-size: 14px; color: #b9ab92; }
+.music-list { max-height: 42vh; overflow: auto; margin: 12px 0; border-top: 1px solid var(--rule); }
+label.music-row { text-transform: none; letter-spacing: normal; font-weight: 400; font-family: var(--sans); color: inherit; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 8px 4px; border-bottom: 1px solid var(--rule); font-size: 14px; }
+.music-row small.muted { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.music-row.is-off { opacity: .5; }
 .ad-space { margin-top: 10px; font-size: 14px; color: #b9ab92; }
 .ad-space summary { cursor: pointer; width: fit-content; }
 .ad-space summary:hover { color: #fff; }

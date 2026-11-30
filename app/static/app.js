@@ -1943,6 +1943,7 @@ async function viewCommercials() {
       h("div", { class: "ad-hero-acts" },
         h("button", { class: "btn primary", onclick: () => openFinder(onFinderStart) }, "Find more commercials"),
         h("button", { class: "btn quiet", onclick: () => openYouTube(onFinderStart) }, "Add from YouTube"),
+        h("button", { class: "btn quiet", onclick: () => openMusic() }, "Music videos"),
         h("a", { class: "btn quiet", href: "#/setup/libraries/settings" }, "Add a folder")));
   };
 
@@ -2121,6 +2122,66 @@ async function openYouTube(onStart) {
       foot);
     renderKind(); render(); showResults();
     query.focus();
+  });
+}
+
+// Music videos for the songs in your Plex music library (see app/music.py): look first, then download.
+async function openMusic() {
+  let libs, d;
+  try { [libs, d] = await Promise.all([api("GET", "/api/music/libraries"), api("GET", "/api/music")]); } catch (x) { toast(x.message, true); return; }
+  if (!libs.libraries.length) { toast("Your Plex server has no music library that Rerun can see.", true); return; }
+  if (!libs.youtube) { toast("The YouTube downloader isn't installed yet. Run “rerun update” on the server.", true); return; }
+  let section = libs.libraries[0].id, eras = new Set(["90s", "2000s"]), most = 100, gb = 5, timer = null, closed = false;
+  const MB = 35; // what a 4-minute video takes at 480 lines, roughly
+  modal((box, close) => {
+    box.classList.add("wide", "finder-dialog");
+    const strip = h("div"), list = h("div", { class: "music-list" }), foot = h("div", { class: "row end modal-foot" });
+    const todo = () => d.found.filter((x) => !x.have && !x.off);
+    const act = async (path, body, msg) => { try { await api("POST", path, body); toast(msg); refresh(); } catch (x) { toast(x.message, true); } };
+    const refresh = async () => {
+      clearTimeout(timer);
+      try { d = await api("GET", "/api/music"); } catch { /* next time */ }
+      if (closed || !box.isConnected) return;
+      render();
+      if (d.progress.running) timer = setTimeout(refresh, 2000);
+    };
+    const render = () => {
+      const p = d.progress, st = p.stats || {};
+      fill(strip, p.running
+        ? h("div", { class: "panel" }, h("div", { class: "progress" + (p.total ? "" : " indeterminate") }, h("div", { style: { width: p.total ? `${Math.round(100 * p.done / p.total)}%` : "" } })),
+          h("div", { class: "row" }, h("span", { class: "hint" }, p.step), h("span", { class: "spacer" }), h("button", { class: "btn small", onclick: () => act("/api/music/stop", {}, "Stopping after this one…") }, "Stop")))
+        : null,
+      p.error ? h("p", { class: "error" }, p.error) : null,
+      !p.running && p.log && p.log.length ? h("p", { class: "hint" }, p.log.slice(-3).join(" ")) : null,
+      st.songs ? h("p", { class: "hint" }, `${st.songs.toLocaleString()} songs in your library, ${st.in_years.toLocaleString()} from the years you chose, ${st.left.toLocaleString()} still to look up.${st.undated ? ` ${st.undated.toLocaleString()} are only on hits collections or soundtracks, so Rerun can't tell their year and leaves them out.` : ""}`) : null);
+      fill(list, d.found.length ? d.found.slice(0, 400).map((x) => h("label", { class: "music-row" + (x.off ? " is-off" : "") },
+        h("input", { type: "checkbox", checked: !x.off, disabled: x.have || p.running, onchange: async (e) => { x.off = !e.target.checked; try { await api("POST", "/api/music/off", { keys: [x.key], off: x.off }); } catch (err) { toast(err.message, true); } render(); } }),
+        h("span", null, h("b", null, `${x.artist} – ${x.title}`), h("small", null, ` ${x.year}${x.album ? `, ${x.album}` : ""}`),
+          h("small", { class: "muted" }, x.have ? "Downloaded" : `“${x.video.title}” from ${x.video.uploader || "?"}`)),
+        h("a", { href: x.video.url, target: "_blank", rel: "noreferrer noopener" }, "Watch")))
+        : h("p", { class: "hint" }, "Nothing looked up yet."),
+      d.found.length > 400 ? h("p", { class: "hint" }, `…and ${d.found.length - 400} more.`) : null,
+      d.missing.length ? h("details", null, h("summary", null, `Songs without a video: ${d.missing.reduce((n, m) => n + m[1], 0)}`),
+        d.missing.map(([why, n]) => h("p", { class: "hint" }, `${n}: ${why}`))) : null);
+      const n = todo().length;
+      fill(foot,
+        h("span", { class: "hint", style: { marginRight: "auto" } }, `${d.have} downloaded (${(d.bytes / 1e9).toFixed(1)} GB), ${(d.free / 1e9).toFixed(0)} GB free`),
+        h("button", { class: "btn quiet", onclick: () => { closed = true; close(); } }, "Close"),
+        h("button", { class: "btn", disabled: p.running || !eras.size, onclick: () => act("/api/music/look", { section, eras: [...eras], most }, "Looking them up") }, d.looked ? "Look up more" : "Look them up"),
+        h("button", { class: "btn primary", disabled: p.running || !n, onclick: () => act("/api/music/download", { keys: todo().map((x) => x.key), budget_gb: gb }, "Downloading in the background") },
+          n ? `Download ${n} (about ${(n * MB / 1000).toFixed(1)} GB)` : "Download"));
+    };
+    fill(box, h("h2", null, "Music videos for MTV"),
+      h("p", { class: "lede" }, "Rerun reads the songs in your Plex music library and finds each one's real music video on YouTube: not lyric videos, concerts or album audio. You see what it found before anything is downloaded."),
+      h("div", { class: "finder-opts" },
+        libs.libraries.length > 1 ? h("label", null, "Music library", select(libs.libraries.map((l) => [l.id, l.title]), section, (v) => { section = v; })) : null,
+        h("label", null, "Songs to look up now", select([[50, "50"], [100, "100"], [300, "300"], [1000, "1,000"]], most, (v) => { most = parseInt(v, 10); })),
+        h("label", null, "Space to use", select([[2, "2 GB"], [5, "5 GB"], [10, "10 GB"], [25, "25 GB"], [50, "50 GB"]], gb, (v) => { gb = parseFloat(v); }))),
+      h("div", { class: "chips" }, ["90s", "2000s"].map((e) => { const b = h("button", { class: "chip toggle on", "aria-pressed": "true", onclick: () => { eras.has(e) ? eras.delete(e) : eras.add(e); b.classList.toggle("on", eras.has(e)); b.setAttribute("aria-pressed", String(eras.has(e))); render(); } }, e); return b; })),
+      libs.problem ? h("p", { class: "hint warn" }, libs.problem) : null,
+      strip, list, foot);
+    render();
+    if (d.progress.running) refresh();
   });
 }
 

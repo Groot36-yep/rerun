@@ -92,6 +92,8 @@ class App:
         self.logs = LogBuffer()
         self.diag = Diagnostics()
         self.finder = Finder(self)
+        from .music import MusicFinder
+        self.music = MusicFinder(self)
         from .characters import Grabber
         self.characters = Grabber(self)
         from .quiet import Quiet

@@ -20,6 +20,13 @@ SHOWS = {
 }
 
 
+# artist, song, album, year, label, how well known
+SONGS = [("Foo Fighters", "Everlong", "The Colour and the Shape", 1997, "Roswell/Capitol", 900),
+         ("OutKast", "Hey Ya!", "Speakerboxxx/The Love Below", 2003, "Arista", 950),
+         ("Nirvana", "Polly", "Nevermind", 1991, "DGC", 500), ("Queen", "Bohemian Rhapsody", "A Night at the Opera", 1975, "EMI", 999),
+         ("TLC", "No Scrubs (2019 Remaster)", "FanMail", 1999, "LaFace/Arista", 800), ("Weezer", "Buddy Holly", "Greatest Hits", 2005, "Geffen", 700)]
+
+
 def probe(path):
     out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
                          capture_output=True, text=True).stdout.strip()
@@ -73,6 +80,7 @@ def sections(request: Request):
         {"key": "1", "title": "TV Shows", "type": "show"},
         {"key": "2", "title": "Movies", "type": "movie"},
         {"key": "3", "title": "Commercials", "type": "movie"},
+        {"key": "4", "title": "Music", "type": "artist"},
     ])
 
 
@@ -100,6 +108,12 @@ def all_items(sid: str, request: Request, type: int = 0):
                                 ("905", "Jack Frost", 1979)):
             items.append({"ratingKey": rk, "type": "movie", "title": title, "year": year, "studio": "",
                           "Genre": [{"tag": "Family"}], "thumb": f"/library/metadata/{rk}/thumb/1", "Media": media(rk, p)})
+    elif sid == "4" and type == 9:
+        items = [{"ratingKey": f"70{n}", "type": "album", "title": al, "parentTitle": ar, "year": y, "studio": lb}
+                 for n, (ar, _t, al, y, lb, _p) in enumerate(SONGS)]
+    elif sid == "4" and type == 10:
+        items = [{"ratingKey": f"80{n}", "type": "track", "title": t, "grandparentTitle": ar, "parentTitle": al, "parentYear": y,
+                  "parentRatingKey": f"70{n}", "duration": 240000, "ratingCount": p} for n, (ar, t, al, y, _lb, p) in enumerate(SONGS)]
     page = items[start:start + size]
     return mc(size=len(page), totalSize=len(items), Metadata=page)
 

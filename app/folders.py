@@ -255,6 +255,8 @@ async def scan_folder(root: str, kind: str, prober: Prober, progress=None, split
                 "chapters": r["ch"], "tags": folder_tags, "src": src, "h": r.get("h", 0), "q": r.get("q")}
         if kind == "music_videos":
             item.update(parse_music_video(stem, folder_tags))
+            from .music import credits_of
+            item.update(credits_of(p))  # what was saved with a video Rerun downloaded: exact, with the album and label
         else:
             item["title"] = clean_title(stem)
             item["tags"] = with_kind(folder_tags, stem, r["dur"])

@@ -1728,6 +1728,52 @@ async def finder_remove(key: str, app=Depends(signed_in)):
     return app.finder.summary()
 
 
+# ---- music videos for the songs in your Plex music library (see music.py) -------------------------
+
+@router.get("/music")
+async def music_status(app=Depends(signed_in)):
+    return await asyncio.to_thread(app.music.summary)
+
+
+@router.get("/music/libraries")
+async def music_libraries(app=Depends(signed_in)):
+    try:
+        return {"libraries": await app.music.libraries(), "youtube": youtube_mod.available(), "problem": youtube_mod.problems()}
+    except Exception as e:
+        raise HTTPException(502, f"Couldn't ask Plex for your music libraries ({e.__class__.__name__})")
+
+
+@router.post("/music/look")
+async def music_look(body: dict, app=Depends(signed_in)):
+    try:
+        app.music.start_look(str(body.get("section") or ""), list(body.get("eras") or []), int(body.get("most") or 100))
+    except (RuntimeError, ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@router.post("/music/download")
+async def music_download(body: dict, app=Depends(signed_in)):
+    try:
+        gb = min(max(float(body.get("budget_gb") or 5), 0.2), 200)
+        app.music.start_download([str(k) for k in body.get("keys") or []], int(gb * 1e9))
+    except (RuntimeError, ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@router.post("/music/off")
+async def music_off(body: dict, app=Depends(signed_in)):
+    app.music.set_off([str(k) for k in body.get("keys") or []], bool(body.get("off", True)))
+    return {"ok": True}
+
+
+@router.post("/music/stop")
+async def music_stop(app=Depends(signed_in)):
+    app.music.stop = True
+    return {"ok": True}
+
+
 async def _replan_after_scan(app):
     await asyncio.sleep(1)
     while app.scanner.progress.get("running"):

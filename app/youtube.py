@@ -130,6 +130,17 @@ def search(query: str, n: int = 24) -> list[dict]:
     return [_entry(e) for e in (res or {}).get("entries") or [] if e]
 
 
+def details(url: str) -> dict | None:
+    """One video's details (no downloading): whose it is and how often it's been watched, when a search didn't say."""
+    import yt_dlp
+    try:
+        with yt_dlp.YoutubeDL(_opts(noplaylist=True)) as y:
+            return _entry(y.extract_info(url, download=False, process=False) or {})
+    except Exception as e:
+        log.info("Couldn't look up %s (%s)", url, str(e)[:120])
+        return None
+
+
 def expand(url: str, limit: int = 200) -> list[dict]:
     """The videos behind a link: one for a video, all of them for a playlist or channel."""
     import yt_dlp
