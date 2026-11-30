@@ -341,7 +341,8 @@ class ChannelStream:
             asyncio.ensure_future(app.schedules.end_test_if_over(ch))  # test mode is over: back to normal
         p = app.schedules.get(ch["id"])
         if p.end < self.cursor + 900 or p.sig != app.schedules.sig(ch):
-            p = await app.schedules.ensure(ch, until=self.cursor + 3 * 3600)
+            # just enough to play on: someone's waiting, and the rest is planned in the background
+            p = await app.schedules.ensure(ch, until=self.cursor + 1800)
         idx = p.index_at(self.cursor)
         if idx is not None and p.items[idx]["e"] - self.cursor < 0.5 and idx + 1 < len(p.items):
             self.cursor = p.items[idx]["e"]

@@ -475,6 +475,46 @@ def check_gpu_chain():
     print("graphics chip chain: OK")
 
 
+async def check_planning_gives_way(cat):
+    """Planning shares its thread with streaming: something else must get a turn between blocks (the
+    heartbeat runs before planning starts, or it would never notice), and a re-plan forgets the airings
+    that now never happen without forgetting what was really seen."""
+    rnd = random.Random(4)
+    ads = [{"id": f"z{i}", "title": f"Nick Commercial Breaks ({i})", "dur": rnd.choice([15, 30, 30, 60]), "file": f"/m/z/{i}.mp4",
+            "part": "", "audio": True, "tags": ["nick", rnd.choice(["90s", "2000s"])], "src": "folder:/m/z"} for i in range(900)]
+    big = Catalog({"shows": cat.shows, "episodes": cat.episodes, "movies": {}, "filler": {"folder:/m/z": ads},
+                   "music_videos": {}, "networks": {"Nickelodeon": {"logo": "", "category": "kids"}}})
+    ch = normalize_channel({"id": "gw", "name": "Nick", "seed": 3, "commercials": {"enabled": True, "break_style": "end"},
+                            "rules": [{"type": "filter", "media": "shows", "network": "Nickelodeon"}]})
+    heard = {f["id"]: {"cat": "toy", "shows": [], "role": "", "text": "x"} for f in ads}
+    p = Playout("gw")
+    start = 1_800_000_000 - (1_800_000_000 + tz_offset(1_800_000_000)) % 1800
+    p.blocks.append({"s": start, "e": start})
+    turns, stop = [0], [False]
+
+    async def beat():
+        while not stop[0]:
+            turns[0] += 1
+            await asyncio.sleep(0)
+    task = asyncio.create_task(beat())
+    await asyncio.sleep(0)
+    before = turns[0]
+    await Builder(ch, big, p.state, chapters, DEFAULT_HOLIDAYS, heard).extend(p, start + 72 * 3600)
+    blocks, got = len(p.blocks) - 1, turns[0] - before
+    stop[0] = True
+    await task
+    assert got >= blocks - 1, f"planning {blocks} blocks let other work run only {got} times"
+    now = start + 6 * 3600
+    seen = {x["m"] for x in p.items if x["k"] == "f" and x["s"] < now}
+    p.keep_until_current(now)
+    cut = p.end
+    await Builder(ch, big, p.state, chapters, DEFAULT_HOLIDAYS, heard).extend(p, cut + 6 * 3600)
+    after = [x["m"] for x in p.items if x["k"] == "f" and cut <= x["s"] < cut + 6 * 3600]
+    again = sum(m in seen for m in after)
+    assert again <= len(after) * 0.02, f"after a re-plan {again} of {len(after)} commercials were ones just seen"
+    print(f"planning gives way: OK ({got} turns in {blocks} blocks; {again} of {len(after)} repeats after a re-plan)")
+
+
 async def check_chip_refusal_is_quick():
     """ffmpeg that says the chip can't decode a video and then just sits there (as it does with AV1 on
     older Intel chips) is stopped at once, not after 30 seconds of a frozen channel."""
@@ -704,6 +744,7 @@ async def main():
     await check_break_ends(cat)
     check_gpu_chain()
     await check_chip_refusal_is_quick()
+    await check_planning_gives_way(cat)
 
     print("suggestions:", [s["name"] for s in suggest(cat, [])])
     print("programs:", [(x["key"], x["weight"]) for x in resolve(nick, cat)])

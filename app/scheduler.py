@@ -36,7 +36,7 @@ log = logging.getLogger("rerun.scheduler")
 
 KEEP_PAST = 6 * 3600      # keep a little history so "now playing" always resolves
 FIRST_BUILD = 6 * 3600    # build this much immediately; the rest fills in the background
-CHUNK = 2 * 3600          # build in pieces this big so live streams never wait long
+CHUNK = 1 * 3600          # build in pieces this big so live streams never wait long
 OFFGRID_BREAK = 60        # ad time after a show that couldn't land on the half hour
 MAX_GAP_FRACTION = 0.4    # never fill more than 40% of a block with ads
 MIN_ALIGN_GAP = 300       # ...but it's always fine to fill up to 5 minutes
@@ -235,6 +235,7 @@ class Builder:
         self._hol_cache: dict = {}
         self._when_cache: dict = {}
         self._place_cache: dict = {}
+        self._kind_cache: dict = {}
         self._break_places: set = set()  # "into"/"out" clips already in the break being made
         self.cat = cat
         self.st = state
@@ -520,8 +521,11 @@ class Builder:
 
     def _kind(self, f: dict) -> str:
         """The kind of commercial (cereal, toy, promo...), if it's been heard; "" if not."""
-        rec = self.heard.get(f["id"])
-        return "" if not rec or rec.get("cat") in (None, "other") else rec["cat"]
+        got = self._kind_cache.get(f["id"])
+        if got is None:
+            rec = self.heard.get(f["id"])
+            got = self._kind_cache[f["id"]] = "" if not rec or rec.get("cat") in (None, "other") else rec["cat"]
+        return got
 
     def _base_context(self, prog: dict, media: list[dict], t: float) -> dict:
         first = media[0] if media else {}
@@ -579,22 +583,18 @@ class Builder:
         """The commercial (or bumper) that fills `left` seconds while running over by the least, and at
         most OVERFILL_MAX: the next show then starts a few seconds after the half hour (the guide still
         says the half hour) instead of the break ending on a filler card."""
-        ctx = ctx or {}
-        active = ctx.get("active", set())
+        ctx = ctx if ctx is not None else {}
         recent = set(self.st["recent"])
+        chance, stale = self._rng().random, self._stale_now(ctx.get("at") or 0.0)
         best = None
-        for f in self.filler:
+        for f, match, _kind in self._matches(ctx):
             if not left <= f["dur"] <= left + OVERFILL_MAX:
                 continue
-            if not self._in_season(f, active):
-                continue  # a Christmas commercial in July
             if self._place(f):
                 continue  # "we'll be right back" / "now back to": they have their own places
-            if not self._fits(f, ctx)[0]:
-                continue
             # the closest length first; of those, the one that aired longest ago, then the best match
-            key = (f["id"] in recent, round(f["dur"] - left), round(self._staleness(f, ctx.get("at") or 0.0)),
-                   -(self._ad_score(f, ctx) if ctx else 0) - self._rng().uniform(0, TASTE))
+            key = (f["id"] in recent, round(f["dur"] - left), round(stale.get(f["id"], 0.0)),
+                   -match - TASTE * chance())
             if best is None or key < best[0]:
                 best = (key, f)
         if best:
@@ -645,21 +645,17 @@ class Builder:
         if not self.filler or seconds < self.min_filler:
             return [], seconds
         rng = self._rng()
-        ctx = ctx or {}
-        # Holiday commercials stay off the air outside their season, like holiday episodes.
-        active = ctx.get("active", set())
-        pool = [f for f in self.filler if self._in_season(f, active)]
-        rng.shuffle(pool)
-        if self.heard:  # promos and bumpers that name a show only where they make sense
-            pool = [f for f in pool if self._fits(f, ctx)[0]]
+        ctx = ctx if ctx is not None else {}
         recent_kinds = self.st.get("recent_kinds") or []
-        at = ctx.get("at") or 0.0
-        jitter = {f["id"]: rng.uniform(0, TASTE) for f in pool}
         # best matches first, but not always the same ones: what aired lately goes to the back, and chance
         # mixes up the ones that match about as well as each other
-        pool.sort(key=lambda f: -(self._ad_score(f, ctx) if ctx else 0.0) - self._fits(f, ctx)[1]
-                  + (0.6 * recent_kinds.count(self._kind(f)) if self._kind(f) else 0.0)
-                  + self._staleness(f, at) - jitter[f["id"]])
+        lately = {k: 0.6 * n for k, n in Counter(k for k in recent_kinds if k).items()}
+        stale = self._stale_now(ctx.get("at") or 0.0)
+        chance = rng.random
+        ranked = [(lately.get(kind, 0.0) + stale.get(f["id"], 0.0) - match - TASTE * chance(), n, f)
+                  for n, (f, match, kind) in enumerate(self._matches(ctx))]
+        ranked.sort()
+        pool = [f for _key, _n, f in ranked]
         recent = set(self.st["recent"])
         chosen, used = [], set()
         remaining = seconds
@@ -703,7 +699,10 @@ class Builder:
                 break
             best = None
             for i, c in enumerate(chosen):
+                most = c["dur"] + remaining + 1e-6
                 for f in spare:
+                    if not c["dur"] < f["dur"] <= most:
+                        continue
                     gain = f["dur"] - c["dur"]
                     if 0 < gain <= remaining + 1e-6 and (best is None or gain > best[0] + 1e-6):
                         best = (gain, i, f)
@@ -720,24 +719,65 @@ class Builder:
         self.st["recent"] = (self.st["recent"] + [f["id"] for f in chosen])[-keep:] if keep else []
         return chosen, remaining
 
-    def _staleness(self, f: dict, at: float) -> float:
-        """How far back in line a commercial goes for having aired lately: FRESH_WEIGHT just after, nothing
-        once FRESH_HOURS have passed."""
-        last = self.aired.get(f["id"])
-        if not last or not at:
-            return 0.0
-        age = (at - last) / 3600
-        return FRESH_WEIGHT * max(0.0, 1 - age / FRESH_HOURS) if age >= 0 else 0.0
+    def _matches(self, ctx: dict) -> list[tuple]:
+        """The commercials that can play here: [(commercial, how well it matches, its kind)]. What matches
+        depends on the show, so it's worked out once a block and kept with the block's context; only
+        promos that name a day are looked at again for each break (a block can run past "tonight at 8").
+        Holiday commercials stay off the air outside their season, like holiday episodes."""
+        closing = bool(ctx.get("closing"))
+        kept = ctx.setdefault("_matches", {})
+        if closing not in kept:
+            active, out = ctx.get("active", set()), []
+            timeless = {k: v for k, v in ctx.items() if k != "at"}  # the time of day is checked below
+            scored = "era" in ctx
+            for f in self.filler:
+                if not self._in_season(f, active):
+                    continue
+                rec, want = self.heard.get(f["id"]), 0.0
+                if rec:  # promos and bumpers that name a show only where they make sense
+                    ok, want = self._fits(f, timeless)
+                    if not ok:
+                        continue
+                out.append((f, (self._ad_score(f, ctx) if scored else 0.0) + want, self._kind(f),
+                            self._when(f, rec) if rec else None))
+            kept[closing] = out
+        at = ctx.get("at")
+        return [(f, match, kind) for f, match, kind, rule in kept[closing]
+                if rule is None or not at or airtimes.fits(rule, at)]
+
+    def _stale_now(self, at: float) -> dict:
+        """How far back in line each commercial that aired in the last FRESH_HOURS goes: FRESH_WEIGHT just
+        after, nothing once they've passed."""
+        out = {}
+        if at:
+            for k, times in self.aired.items():
+                age = (at - times[-1]) / 3600
+                if 0 <= age < FRESH_HOURS:
+                    out[k] = FRESH_WEIGHT * (1 - age / FRESH_HOURS)
+        return out
 
     def _mark_aired(self, items: list):
-        """Remember when the commercials just planned air (and forget ones from days ago)."""
+        """Remember when the commercials just planned air."""
         for x in items:
             if x.get("k") == "f" and x.get("m"):
-                self.aired[x["m"]] = x["s"]
-        if len(self.aired) > 4000:
-            newest = max(self.aired.values())
-            for k in [k for k, t in self.aired.items() if t < newest - 2 * 86400]:
+                times = self.aired.setdefault(x["m"], [])
+                if not times or x["s"] - times[-1] > 60:
+                    times.append(x["s"])
+
+    def _rewind_aired(self, t: float):
+        """Planning carries on from t. Plans run days ahead, so after a re-plan the memory is full of
+        airings that now never happen: those go, and what really aired before t stays (a list of times for
+        each, because the last one planned may be one that's gone). Older than two days is forgotten."""
+        for k, times in list(self.aired.items()):
+            times = [x for x in (times if isinstance(times, list) else [times]) if t - 2 * 86400 < x < t]
+            if times:
+                self.aired[k] = times
+            else:
                 del self.aired[k]
+        # "just played" is the same: after a re-plan it named ones planned days from now
+        if self.aired and len(self.st.get("recent") or []):
+            order = sorted(self.aired, key=lambda k: self.aired[k][-1])
+            self.st["recent"] = order[-max(1, self._recent_keep()):]
 
     def _plan_end(self, t: float, dur: float) -> float:
         # your limit: so many minutes a half hour of show (a 22-minute episode counts as one half hour)
@@ -1260,14 +1300,19 @@ class Builder:
         return [("25days", 4), (f"y{year}", 4), (f"y{year - 1}", 2), (f"y{year + 1}", 2), ("abcfamily", 3),
                 (archive.era_tag(year) or "2000s", 1)]
 
-    async def extend(self, p: Playout, until: float):
+    async def extend(self, p: Playout, until: float, rest=None):
+        """Plan up to `until`, one block at a time, letting everything else run in between (streaming shares
+        this thread). `rest(seconds the block took)` says how long to wait after each."""
         t = p.end
+        self._rewind_aired(t)
         guard = 0
         while t < until and guard < 20000:
+            began = time.perf_counter()
             items, block = await self.build_block(t)
             p.add(items, block)
             t = block["e"]
             guard += 1
+            await asyncio.sleep(rest(time.perf_counter() - began) if rest else 0)
 
 
 class Schedules:
@@ -1355,6 +1400,12 @@ class Schedules:
         slot = int(ch.get("slot_minutes") or 0) * 60
         return floor_slot(now, slot) if slot else now
 
+    def _rest(self, took: float) -> float:
+        """The wait after planning a block: while a channel is on, at least as long as the block took (so
+        planning never uses more than half a core, and video keeps moving); with nothing on, just a breath."""
+        streams = getattr(self.app, "streams", None)
+        return min(1.0, max(0.02, took)) if getattr(streams, "by_token", None) else 0.001
+
     async def ensure(self, ch: dict, until: float | None = None) -> Playout:
         """Make sure the schedule reaches `until`. Builds in small chunks so a live stream
         asking for its next piece never waits long behind a big background build."""
@@ -1379,14 +1430,17 @@ class Schedules:
                 p.blocks.append({"s": start, "e": start, "title": "", "sub": "", "desc": "", "sn": 0, "en": 0,
                                  "img": "", "cats": [], "movie": False, "year": 0, "date": "", "rating": ""})
                 changed = True
+        b: Builder | None = None
         while p.end < until:
             async with lock:
                 if p.sig != self.sig(ch):
                     break  # edited while building; the next call starts over from the new rules
-                listener = getattr(self.app, "listener", None)
-                b = Builder(ch, self.app.catalog, p.state, self.app.chapters.get, self.app.cfg.data.get("holidays"),
-                            listener.heard if listener else None)
-                await b.extend(p, min(until, p.end + CHUNK))
+                # one builder for the whole job: what it looks up about each commercial is worth keeping
+                if b is None or b.cat is not self.app.catalog or b.st is not p.state:
+                    listener = getattr(self.app, "listener", None)
+                    b = Builder(ch, self.app.catalog, p.state, self.app.chapters.get, self.app.cfg.data.get("holidays"),
+                                listener.heard if listener else None)
+                await b.extend(p, min(until, p.end + CHUNK), self._rest)
                 p.blocks = [x for x in p.blocks if x["e"] > x["s"]]
                 changed = True
         if changed:
