@@ -124,7 +124,9 @@ PROFILES = {
     "foxkids": ("Fox Kids", r"fox kids", r"", ["Fox Kids"], '"fox kids"'),
     "abcfamily": ("ABC Family / Fox Family", r"abc family|fox family|25 days of christmas", r"freeform",
                   ["ABC Family", "Freeform", "Fox Family"], '"abc family" OR "fox family" OR "25 days of christmas"'),
-    "mtv": ("MTV", r"\bmtv\b", r"mtv ?2|mtv ?uk|mtv europe|mtv base", ["MTV"], "mtv"),
+    "mtv": ("MTV", r"\bmtv\b", r"mtv ?2\b|mtv ?uk|mtv europe|mtv base|mtv (hits|classic|live|jams|u\b|tr3s|tres|rocks|dance|adria|pulse|idol|desi|chi|k\b)|"
+            r"indonesia|thailand|malaysia|vietnam|singapore|pinoy|t[uü]rk|romania|hungary|magyar|norway|norge|sweden|sverige|denmark|"
+            r"finland|ireland|israel|africa|ukrain|greece|czech|bulgaria|balti[ck]|serbia|croatia|middle ?east|arab", ["MTV"], "mtv"),
     "pbskids": ("PBS Kids", r"pbs kids", r"", ["PBS Kids"], '"pbs kids"'),
 }
 _FOREIGN = re.compile(r"\b(uk|u\.k\.|british|latin|latino|latinoam[eé]rica|brasil|brazil|españa|espa[nñ]ol|spanish|"
@@ -1394,6 +1396,17 @@ class Finder:
         return tape["bytes"], key, tape_era
 
     # ---- bumpers, by themselves ------------------------------------------------------------
+    def start_mtv(self, budget: int):
+        """MTV's own filler from the 2000s, in one go: commercials and promos taped off it, then its IDs."""
+        self.min_height = 0
+        self._begin(self._run_mtv, budget)
+
+    async def _run_mtv(self, budget: int):
+        await self._run(["mtv"], ["2000s"], budget, (), True, True)
+        if not self.stop and not self.progress.get("error"):
+            self.progress["running"] = True
+            await self._run_bumpers(["mtv"], 6)
+
     def start_bumpers(self, keys: list[str], per_network: int = 3):
         """Find each network's bumpers and idents on YouTube and download the best few, with no picking:
         real bumper and ident compilations of that network, not fan-made, of a sensible length."""
@@ -1443,7 +1456,8 @@ class Finder:
         label, must, never, _chans, _q = PROFILES[key]
         label = label.replace(" / Fox Family", "")
         results = await self._youtube_search([f"{label} bumpers", f"{label} bumpers 2000s", f"{label} bumpers 90s",
-                                              f"{label} idents"], per_query=15)
+                                              f"{label} idents"] + ([f"MTV station IDs {y}" for y in ("1990s", "2000s", "2001", "compilation")]
+                                                                    if key == "mtv" else []), per_query=15)
         have = {t["id"] for tapes in self.index().values() for t in tapes}
         scored = []
         for r in results:
@@ -1499,6 +1513,8 @@ class Finder:
         queries = [f"{label} {what} {y}" for y in range(y0, y1 + 1)]
         if not holiday:
             queries += [f"{label} commercial break {era}", f"{label} bumpers {era}"]
+        if key == "mtv" and not holiday:  # what people call their MTV tapes
+            queries += [q for y in range(y0, min(y1, 2006) + 1) for q in (f"MTV commercial block {y}", f"MTV promos {y}", f"MTV continuity {y}")]
         results = await self._youtube_search(queries)
         idx = self.index()
         have = {t["id"] for tapes in idx.values() for t in tapes}

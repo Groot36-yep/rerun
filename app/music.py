@@ -241,9 +241,22 @@ def credits_of(path: str) -> dict:
     try:
         with open(path + ".mv.json", encoding="utf-8") as f:
             rec = json.load(f)
-        return {k: rec[k] for k in ("artist", "title", "album", "label", "year") if rec.get(k)}
+        return {k: rec[k] for k in ("artist", "title", "album", "label", "year", "director") if rec.get(k)}
     except (OSError, ValueError, AttributeError):
         return {}
+
+
+_DIRECTOR = re.compile(r"^[\s•*-]*(?:video\s+)?direct(?:ed\s+by|or)(?:\s*\(s\))?\s*[:\-–—]?\s*(.{3,60}?)\s*$", re.I | re.M)
+
+
+def director_in(description: str) -> str:
+    """Who a video's description says directed it, or ""."""
+    m = _DIRECTOR.search(description or "")
+    if not m:
+        return ""
+    name = re.split(r"\s*(?:[|•(\[]|https?:|\bproduc|\bwritten|\bfor\b|,\s*produc)", m[1], maxsplit=1, flags=re.I)[0].strip(" .,-–:")
+    plain = re.fullmatch(r"[^\W\d_][\w.'’&-]*(?:,?\s+[\w.'’&+-]+){0,6}", name)
+    return name if plain and 3 <= len(name) <= 48 and not re.search(r"\b(the|this|video|official|of photography|cut|photo)\b", name, re.I) else ""
 
 
 class MusicFinder:
@@ -415,7 +428,7 @@ class MusicFinder:
             dest = file_for(s, s["vid"]["id"])
             self.progress.update(done=n, step=f"Downloading {s['artist']} – {s['title']}")
             try:
-                path, _info = await asyncio.to_thread(youtube.download, s["vid"]["url"], str(OWN / "_new"),
+                path, info = await asyncio.to_thread(youtube.download, s["vid"]["url"], str(OWN / "_new"),
                                                       f"{safe(s['artist'], 40)} [{s['vid']['id']}]",
                                                       self.app.ffmpeg.ffmpeg, None, lambda: self.stop, HEIGHT)
                 refused = 0
@@ -430,8 +443,10 @@ class MusicFinder:
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             os.replace(path, dest)
+            s["director"] = director_in((info or {}).get("description") or "")
             (dest.parent / (dest.name + ".mv.json")).write_text(json.dumps(
-                {f: s.get(f) for f in ("artist", "title", "album", "label", "year")} | {"source": s["vid"]["url"]}), encoding="utf-8")
+                {f: s.get(f) for f in ("artist", "title", "album", "label", "year", "director")} | {"source": s["vid"]["url"]}),
+                encoding="utf-8")
             s["file"] = str(dest.relative_to(OWN)).replace(os.sep, "/")
             used += dest.stat().st_size
             got += 1

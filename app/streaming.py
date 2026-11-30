@@ -22,7 +22,7 @@ import secrets
 import tempfile
 import time
 
-from . import archive, images, looks, onair, seasons, trivia
+from . import archive, images, looks, mtv, onair, seasons, trivia
 from .listen import break_place
 from .scheduler import airs_now, in_season
 from . import channels as channels_mod
@@ -437,7 +437,17 @@ class ChannelStream:
         H = RESOLUTIONS.get(s.get("resolution"), RESOLUTIONS["720p"])[1]
         net = self._bug_network(ch, item)
         tag = archive.tag_for_network(net) if net else None
-        if s.get("screen_bug", True) and net:
+        song = app.catalog.items.get(item.get("m") or "") or {}
+        on_mtv = net == "MTV" and mtv.is_mtv(network_key(ch))
+        corner = None
+        if on_mtv and s.get("screen_bug", True) and not images.custom_bug([net, tag or ""], mtv.YEAR):
+            try:
+                corner = await mtv.corner(H, app.cfg.data["metadata"].get("online_lookups", True))
+            except Exception as e:
+                log.info("No MTV tag (%s)", e.__class__.__name__)
+        if corner:
+            out["logo"], out["logo_at"] = corner, mtv.tag_place()
+        elif s.get("screen_bug", True) and net:
             year = self._year(item)
             try:
                 ref = images.era_logo(tag, year) or network_logo(net, app.catalog)
@@ -448,6 +458,17 @@ class ChannelStream:
                 logo = None
             if logo:
                 out["logo"] = logo
+        if on_mtv and mtv.is_video(song):  # its credits, and nothing else goes over a video
+            try:
+                at = float(item.get("in") or 0) + self.cursor - item["s"]  # how far into the video this piece starts
+                times = [(max(0.0, a - at), b - at) for a, b in mtv.windows(float(song.get("dur") or item["e"] - item["s"]))
+                         if b - at > 0.5 and a - at < end - self.cursor]
+                if times:
+                    pic = await asyncio.to_thread(mtv.credits, mtv.lines(song), H)
+                    out["card"] = {"file": pic, "x": mtv.place()[0], "y": mtv.place()[1], "times": times}
+            except Exception as e:
+                log.info("No credits (%s)", e.__class__.__name__)
+            return out or None
         rel_end = end - self.cursor - 1
         banners, anims = [], []
         chosen_tpl, chosen_style = looks.upnext_override(app.cfg.data, tag)  # the On-air look page's pick
@@ -558,6 +579,8 @@ class ChannelStream:
             return "ABC Family"
         if auto.startswith("network:"):
             return auto[len("network:"):]
+        if mtv.is_mtv(auto):
+            return "MTV"
         m = app.catalog.items.get(item.get("m") or "") or {}
         return ((app.catalog.shows.get(m.get("show"), {}) or {}).get("network") if m.get("show")
                 else m.get("network")) or ""

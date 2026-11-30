@@ -268,6 +268,7 @@ class App:
                 log.info("Added channel %s %s (found in your library)", ch["number"], ch["name"])
                 asyncio.ensure_future(self.schedules.ensure(ch, time.time() + 6 * 3600))
         asyncio.ensure_future(self.schedules.replan_missing())
+        asyncio.ensure_future(self.schedules.replan_mtv())
         asyncio.ensure_future(self._listen_to_new())
         self.picture.start()  # new commercials from the scan
 

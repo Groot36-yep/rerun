@@ -1766,6 +1766,18 @@ async def music_download(body: dict, app=Depends(signed_in)):
     return {"ok": True}
 
 
+@router.post("/music/filler")
+async def music_filler(body: dict, app=Depends(signed_in)):
+    """MTV's bumpers, promos and commercials from the 2000s (see archive.Finder.start_mtv)."""
+    try:
+        if app.music.task and not app.music.task.done():
+            raise RuntimeError("Wait for the music videos to finish first (they share YouTube)")
+        app.finder.start_mtv(int(min(max(float(body.get("budget_gb") or 3), 0.2), 50) * 1e9))
+    except (RuntimeError, ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
 @router.post("/music/off")
 async def music_off(body: dict, app=Depends(signed_in)):
     app.music.set_off([str(k) for k in body.get("keys") or []], bool(body.get("off", True)))

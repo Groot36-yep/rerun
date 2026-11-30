@@ -145,6 +145,9 @@ def content_signature(ch: dict, holidays: dict | None = None) -> str:
             "plan", "quick")
     blob = (json.dumps({k: ch.get(k) for k in keys}, sort_keys=True) + json.dumps(holidays or {}, sort_keys=True)
             + ",".join(sorted(hidden_filler)) + "|" + ",".join(sorted(show_pieces)) + f"|v{SCHEDULE_VERSION}")
+    from . import mtv
+    if mtv.is_mtv(network_key(ch)):
+        blob += f"|mtv{mtv.PLAN}"
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
 

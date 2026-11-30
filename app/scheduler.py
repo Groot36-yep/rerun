@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import hashlib
 import logging
 import math
 import os
@@ -23,7 +24,7 @@ from datetime import datetime
 
 from . import seasons
 from . import airtimes, archive
-from . import lineups, xmas
+from . import lineups, mtv, xmas
 from .channels import christmas_style, content_signature, filler_pool, network_key, resolve
 from .listen import break_place, norm as show_norm
 from .networks import family_for
@@ -42,6 +43,9 @@ MAX_GAP_FRACTION = 0.4    # never fill more than 40% of a block with ads
 MIN_ALIGN_GAP = 300       # ...but it's always fine to fill up to 5 minutes
 OVERFILL_MAX = 30         # a break may run this many seconds long rather than end on a filler card
 RECENT_FILLER = 40
+MTV_BREAKS = 420.0        # seconds of IDs, promos and commercials in a half hour of MTV's videos
+MTV_NEAR = 30             # how many of the coming videos the last ones of a half hour are chosen from
+MTV_ENOUGH = 8            # with fewer commercials than this, it isn't worth breaking up the videos
 # A commercial that aired on the channel within this long ranks below every one that hasn't (most below
 # when it was most recent), so a big collection gets used instead of the same best matches coming round
 # every couple of hours. FRESH_WEIGHT is more than any match is worth (network, era, month, holiday...).
@@ -261,6 +265,9 @@ class Builder:
         self.lineup = auto[len("lineup:"):] if auto.startswith("lineup:") else ""
         self.home_net = (archive.tag_for_network(auto[len("network:"):]) if auto.startswith("network:")
                          else lineups.ads_tag(self.lineup) or None)
+        self.mtv = mtv.is_mtv(auto)
+        if self.mtv and not self.home_net:  # the channel made from your music videos is MTV too
+            self.home_net = "mtv"
         self.style = com.get("break_style", "chapters")
         try:  # your limit on commercial time, minutes per half hour of show (0: none)
             self.per_half_hour = max(0.0, float(com.get("per_half_hour") or 0)) * 60
@@ -434,6 +441,10 @@ class Builder:
             return [items[mid]] if mid else []
         if prog["kind"] == "music":
             target = (self.slot - 150) if self.slot >= 1800 else 900
+            if self._mtv_breaks() and self.slot >= 1800:  # room for its breaks: about 7 minutes a half hour
+                target = self.slot - max(150.0, min(MTV_BREAKS, self.per_half_hour or MTV_BREAKS) * self.slot / 1800)
+                # (a little over: what the videos leave has to come in under the limit, not just over it)
+                return self._mtv_media(prog["items"], target + 40)
             out, total, seen = [], 0.0, set()
             while total < target:
                 nid = self._peek("music", prog["items"], False)
@@ -460,7 +471,9 @@ class Builder:
             ctx.update(hol=ctx["hol"] or "christmas", prefer=[("2000s", 2.5)])
         if self.lineup and self.home_net:  # Boomerang ads around Scooby-Doo, not CBS-era ones
             ctx.update(net=self.home_net, has_net=True)
-        if saturday_morning(t):  # cereal and toys take over the breaks, on every channel
+        if self.mtv:  # its filler is what MTV looked like then, whatever year the video is from
+            ctx.update(era="2000s", year=mtv.YEAR)
+        if saturday_morning(t) and not self.mtv:  # cereal and toys take over the breaks, on every channel
             ctx["kids_ads"] = 4.0 if not self.kids else 1.5
         if self.heard:  # the show on now, and the one most likely next, for promos and bumpers that name a show
             first = media[0] if media else {}
@@ -575,7 +588,7 @@ class Builder:
             return None
         best = max(s for s, _ in cands)
         pick = self._rng().choice([b for s, b in cands if s == best])
-        keep = max(1, min(12, len(self.bumpers) // 2))
+        keep = max(1, min(60 if self.mtv else 12, len(self.bumpers) // 2))  # (MTV had hundreds of IDs)
         self.st["recent_b"] = (self.st["recent_b"] + [pick["id"]])[-keep:]
         return pick
 
@@ -943,10 +956,103 @@ class Builder:
             return self._quick_block(prog, media, t)
         dur = sum(m["dur"] for m in media)
         end = extra.get("end") or self._plan_end(t, dur)
+        if prog["kind"] == "music" and self._mtv_breaks():
+            return self._mtv_layout(prog, media, t, end)
         items, block = await self._layout(prog, media, t, end, extra=extra)
         if self.kids and saturday_morning(t) and prog["kind"] in ("show", "episodes") and not self.quick:
             block["new"] = True  # Plex shows these as NEW in its guide; promos say "All-new!"
             block["desc"] = "All-new! " + block["desc"] if block["desc"] else "All-new!"
+        return items, block
+
+    def _mtv_media(self, ids: list[str], target: float) -> list[dict]:
+        """Videos for a half hour of MTV: whatever's next, and the last one or two chosen from the next few to
+        come out close to the time there is (so the next half hour starts on time). Never the same artist
+        twice running, where that can be helped."""
+        out: list[dict] = []
+        left = target
+        last = (self.cat.items.get(self.st["lastpick"].get("music") or "") or {}).get("artist") or ""
+
+        def take(v: dict):
+            nonlocal left, last
+            self.st["bags"]["music"].remove(v["id"])
+            self.st["lastpick"]["music"] = v["id"]
+            out.append(v)
+            left -= v["dur"]
+            last = v.get("artist") or ""
+        while left > 0:
+            bag = self._bag("music", ids)
+            near = [self.cat.items[i] for i in reversed(bag[-MTV_NEAR:]) if i in self.cat.items]
+            near = [v for v in near if all(v["id"] != x["id"] for x in out)]
+            if not near:
+                break
+            others = [v for v in near if (v.get("artist") or "") != last] or near
+            typical = sum(v["dur"] for v in near) / len(near)
+            if left > 2.6 * typical:
+                take(others[0])
+                continue
+            # the end: the pair, or the one, that leaves the least time over
+            best, rest = None, None
+            for i, a in enumerate(others):
+                if a["dur"] <= left and (best is None or left - a["dur"] < best):
+                    best, rest = left - a["dur"], (a,)
+                for b in others[i + 1:]:
+                    d = a["dur"] + b["dur"]
+                    if d <= left and (best is None or left - d < best) and (a.get("artist") or 0) != (b.get("artist") or 1):
+                        best, rest = left - d, (a, b)
+            for v in rest or ():
+                take(v)
+            break
+        if not out:  # nothing is short enough: the next one, however long
+            v = self.cat.items.get(self._take("music", ids, False) or "")
+            out = [v] if v else []
+        return out
+
+    def _mtv_breaks(self) -> bool:
+        """Enough commercials and promos for breaks (IDs alone would leave them mostly empty): otherwise music
+        videos run as on any channel."""
+        return self.mtv and len(self.filler) >= MTV_ENOUGH
+
+    def _mtv_layout(self, prog: dict, media: list[dict], t: float, end: float):
+        """A block of MTV, the way the recordings go: videos two at a time, an ID between the two, and after
+        each pair a break: IDs, promos and commercials, and an ID back into the next video."""
+        end = max(end, t + sum(m["dur"] for m in media))
+        ctx = self._break_context(prog, media, t)
+        items: list[dict] = []
+        pos, room = t, end - t - sum(m["dur"] for m in media)
+
+        def put(most: float, where: str = "out") -> None:
+            nonlocal pos, room
+            ctx["at"] = pos
+            b = self._bumper(ctx, min(most, room), where) if room >= 3 else None
+            if b:
+                pos = self._put(items, pos, b)
+                room -= b["dur"]
+        put(15.0)  # into the first video
+        for i, m in enumerate(media):
+            pos = self._content(items, m, 0.0, m["dur"], pos)
+            left = len(media) - 1 - i
+            if not left:
+                break
+            if i % 2 == 0 and left > 1:  # one ID and straight on
+                put(12.0)
+                continue
+            breaks = 1 + (left - 1) // 2 + 1  # this one, the ones still to come, and the closing one
+            share = room / breaks
+            if share < 20:
+                put(12.0)
+                continue
+            before = pos
+            if share >= 60:
+                put(15.0, "into")
+            pos, over = self._ads(items, pos, max(0.0, share - (pos - before) - 10), final=False, ctx=ctx)
+            room = end - pos - sum(x["dur"] for x in media[i + 1:])
+            put(15.0)
+        if end - pos > 0.05:
+            pos, _ = self._ads(items, pos, end - pos, final=True, ctx=ctx)
+        self._spread_breaks(items)
+        items[-1]["e"] = max(end, items[-1]["e"], items[-1]["s"] + 0.05)
+        block = self._describe(prog, media, t, items[-1]["e"])
+        block["title"] = "MTV Music Videos"
         return items, block
 
     async def _layout(self, prog: dict, media: list[dict], t: float, end: float, *, first_in: float = 0.0,
@@ -1359,6 +1465,38 @@ class Schedules:
                 p.keep_until_current(now)
                 self.save(p)
             self._guide_changed()
+            try:
+                await self.ensure(ch, now + 6 * 3600)
+            except Exception:
+                log.exception("Could not rebuild the schedule for %s", ch.get("name"))
+
+    async def replan_mtv(self):
+        """After a library scan: MTV is planned again (from the end of what's on) when it has videos or filler
+        it didn't have, rather than three days later when the plan runs out. Other channels are left alone."""
+        now = time.time()
+        for ch in list(self.app.cfg.data["channels"]):
+            if not (mtv.is_mtv(network_key(ch)) and ch.get("enabled", True)):
+                continue
+            p = self.get(ch["id"])
+            cat = self.app.catalog
+            has = [sorted(v["id"] for v in cat.all_music_videos()),
+                   sorted(f["id"] for f in cat.all_filler() if "mtv" in (f.get("tags") or []) and not f.get("dup"))]
+            lib = hashlib.sha1(repr(has).encode()).hexdigest()[:16]
+            if p.state.get("library") == lib:
+                continue
+            known = "library" in p.state
+            async with self.locks[ch["id"]]:
+                p.state["library"] = lib
+                if known or not any(x["k"] == "c" for x in p.items if x["e"] > now):
+                    on = p.block_at(now)
+                    showing = on and any(x["k"] == "c" for x in p.items if on["s"] <= x["s"] < on["e"])
+                    p.cut(on["e"] if showing else now + 1)
+                    if p.end < now + 1:
+                        p.blocks.append({"s": now + 1, "e": now + 1, "title": "", "sub": "", "desc": "", "sn": 0, "en": 0,
+                                         "img": "", "cats": [], "movie": False, "year": 0, "date": "", "rating": ""})
+                    log.info("%s has new videos or filler; planning it again", ch.get("name"))
+                    self._guide_changed()
+                self.save(p)
             try:
                 await self.ensure(ch, now + 6 * 3600)
             except Exception:

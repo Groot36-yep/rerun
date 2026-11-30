@@ -2179,6 +2179,9 @@ async function openMusic() {
         h("label", null, "Space to use", select([[2, "2 GB"], [5, "5 GB"], [10, "10 GB"], [25, "25 GB"], [50, "50 GB"]], gb, (v) => { gb = parseFloat(v); }))),
       h("div", { class: "chips" }, ["90s", "2000s"].map((e) => { const b = h("button", { class: "chip toggle on", "aria-pressed": "true", onclick: () => { eras.has(e) ? eras.delete(e) : eras.add(e); b.classList.toggle("on", eras.has(e)); b.setAttribute("aria-pressed", String(eras.has(e))); render(); } }, e); return b; })),
       libs.problem ? h("p", { class: "hint warn" }, libs.problem) : null,
+      h("div", { class: "row" }, h("button", { class: "btn small", onclick: async () => {
+        try { await api("POST", "/api/music/filler", { budget_gb: gb }); toast("Finding MTV's filler: follow it at the top of the Commercials page"); } catch (x) { toast(x.message, true); }
+      } }, "Get MTV's filler"), h("span", { class: "hint" }, "Its IDs, promos and commercials from the 2000s, for between the videos.")),
       strip, list, foot);
     render();
     if (d.progress.running) refresh();

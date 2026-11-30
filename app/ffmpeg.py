@@ -434,16 +434,24 @@ class FFmpeg:
             fit = f"{self.gpu_fit(W, H)},hwdownload,format=nv12"
         tpl = ov.get("template") if can and os.path.isfile((ov.get("template") or {}).get("file") or "") else None
         anims = [a for a in ov.get("anims") or [] if can and os.path.isfile(a.get("bar") or "")]
-        if not (logo or banners or tpl or anims):
+        card = ov.get("card") if can and os.path.isfile((ov.get("card") or {}).get("file") or "") else None
+        if not (logo or banners or tpl or anims or card):
             vf = f"{self.gpu_fit(W, H)},{self.gpu_pad(W, H)}" if on_chip else f"{fit},{tail}"
             args += ["-map", "0:v:0", "-vf", vf]
         else:
             graph, cur = [f"[0:v:0]{fit}[pic]"], "pic"
             if logo:  # a still picture, held for the whole piece
                 args += ["-loop", "1", "-framerate", "5", "-i", "file:" + logo]
-                graph.append(f"[{cur}][{n}:v:0]overlay=x=main_w-overlay_w-main_w*0.045:"
-                             f"y=main_h-overlay_h-main_h*0.065:eof_action=repeat[pb]")
+                right, under = ov.get("logo_at") or (0.045, 0.065)  # from the picture's edges
+                graph.append(f"[{cur}][{n}:v:0]overlay=x=main_w-overlay_w-main_w*{right:.4f}:"
+                             f"y=main_h-overlay_h-main_h*{under:.4f}:eof_action=repeat[pb]")
                 cur, n = "pb", n + 1
+            if card:  # a music video's credits: they cut on and off, with no fade
+                args += ["-loop", "1", "-framerate", "5", "-i", "file:" + card["file"]]
+                up = "+".join(f"between(t,{a:.2f},{b:.2f})" for a, b in card["times"])
+                graph.append(f"[{cur}][{n}:v:0]overlay=x=main_w*{card['x']:.4f}:y=main_h*{card['y']:.4f}:eof_action=repeat:"
+                             f"enable='{up}'[cr]")
+                cur, n = "cr", n + 1
             for j, ban in enumerate(banners):
                 a, b = float(ban.get("t0") or 0), float(ban.get("t1") or 0)
                 rest = f"max(0,1-(t-{a:.2f})/0.45)"  # 1 when the banner appears, 0 once it's in place
