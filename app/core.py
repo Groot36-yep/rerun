@@ -94,6 +94,8 @@ class App:
         self.finder = Finder(self)
         from .characters import Grabber
         self.characters = Grabber(self)
+        from .quiet import Quiet
+        self.quiet = Quiet(self)
         from .listen import Listener
         self.listener = Listener(self)
         from .picture import PictureCheck

@@ -163,7 +163,9 @@ def check_listen_failures():
     the run stops with the reason instead of claiming it's done."""
     from app import listen
     clips = [{"id": f"c{i}", "title": f"Tape ({i})", "file": "/x.mp4", "in": 0, "dur": 30} for i in range(20)]
-    app = SimpleNamespace(catalog=SimpleNamespace(all_filler=lambda: clips, shows={}), streams=None)
+    app = SimpleNamespace(catalog=SimpleNamespace(all_filler=lambda: clips, shows={}), streams=None, plex=lambda: None)
+    from app.quiet import Quiet
+    app.quiet = Quiet(app)
     L = listen.Listener(app)
     L.heard = {}
     L._load = lambda: object()

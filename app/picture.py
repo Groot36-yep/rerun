@@ -16,6 +16,7 @@ import re
 import subprocess
 import time
 
+from . import quiet
 from .store import DATA_DIR, atomic_write_json, read_json
 
 log = logging.getLogger("rerun.picture")
@@ -44,11 +45,11 @@ def points(frames: list[tuple[float, float]]) -> tuple[int, int]:
 def measure(ffmpeg: str, path: str, start: float, dur: float) -> list[tuple[float, float]]:
     """(YLOW, YHIGH) of the key frames in a clip (key frames only: quick to decode)."""
     a, span = start + min(1.0, dur * 0.1), max(1.0, dur * 0.85)
-    cmd = [ffmpeg, "-hide_banner", "-nostdin", "-skip_frame", "nokey", "-ss", f"{a:.2f}", "-i", "file:" + path,
+    cmd = [ffmpeg, "-hide_banner", "-nostdin", "-threads", "1", "-skip_frame", "nokey", "-ss", f"{a:.2f}", "-i", "file:" + path,
            "-t", f"{span:.2f}", "-map", "0:v:0", "-vf", "scale=320:-2:flags=neighbor,signalstats,metadata=mode=print",
            "-frames:v", "24", "-f", "null", "-"]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=60)
+        r = subprocess.run(quiet.nice(cmd), capture_output=True, text=True, errors="replace", timeout=60)
     except (OSError, subprocess.SubprocessError):
         return []
     lows = [float(x) for x in re.findall(r"lavfi\.signalstats\.YLOW=([\d.]+)", r.stderr)]
@@ -89,10 +90,8 @@ class PictureCheck:
                 return
             log.info("Checking the picture levels of %s commercials (while nobody's watching)", len(todo))
             last_save, found = time.time(), 0
-            listener = getattr(self.app, "listener", None)
             for f in todo:
-                while listener and listener._watching():  # never while anyone's watching
-                    await asyncio.sleep(30)
+                await self.app.quiet.wait()  # never while anyone's watching, here or in Plex
                 src = self.app.local_path(f.get("file") or "")
                 if not src:
                     continue

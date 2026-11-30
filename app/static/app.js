@@ -1851,7 +1851,7 @@ function listenBox() {
       return;
     }
     const status = p.running
-      ? (p.paused ? `Waiting until nobody's watching (${p.done} of ${p.total} heard)` : `Listening… ${p.done} of ${p.total}${p.step ? ` · ${p.step}` : ""}`)
+      ? (p.paused ? `${p.step || "Waiting until nobody's watching"} (${p.done} of ${p.total} heard)` : `Listening… ${p.done} of ${p.total}${p.step ? ` · ${p.step}` : ""}`)
       : p.error ? p.error
       : r.heard >= r.total ? `All ${plural(r.total, "commercial")} heard.` : `${r.heard} of ${plural(r.total, "commercial")} heard.`;
     fill(box, head,

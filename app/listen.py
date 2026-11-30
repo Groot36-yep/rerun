@@ -13,7 +13,8 @@ said Rerun learns:
 The scheduler uses that to mix the kinds within a break and from break to break, and to play promos
 and bumpers only where they make sense (see scheduler.Builder._fits_show).
 
-It runs only while nobody is watching, so it can't slow live TV down, and each clip is heard once.
+It runs only while nobody is watching anything, in Plex or in Rerun (see quiet.py), so it can't slow either
+down, and each clip is heard once.
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ import re
 import subprocess
 import time
 
-from . import airtimes, seasons
+from . import airtimes, quiet, seasons
 from .store import DATA_DIR, atomic_write_json, read_json
 
 log = logging.getLogger("rerun.listen")
@@ -332,10 +333,6 @@ class Listener:
                 "season": [seasons.PRESETS[k]["name"] for k in sorted(seasons.said_in(rec.get("text", "")))],
                 "when": airtimes.describe(airtimes.rule(rec.get("text", ""))) if rec.get("cat") == "promo" else ""}
 
-    def _watching(self) -> bool:
-        streams = getattr(self.app, "streams", None)
-        return bool(streams and any(not getattr(s, "done", False) for s in streams.by_channel.values()))
-
     def _load(self):
         if self._model is None:
             # The service can only write to its own data folder (your home folder is read-only to it), and
@@ -372,6 +369,8 @@ class Listener:
         return " ".join(s.text.strip() for s in segments).strip()
 
     async def _run(self, todo: list[dict] | None = None):
+        # a low-priority thread of its own; the model is made in it, so its threads are low priority too
+        loop, low = asyncio.get_running_loop(), quiet.worker()
         try:
             todo = self.todo() if todo is None else todo
             self.progress["total"] = len(todo)
@@ -379,9 +378,13 @@ class Listener:
             last_save = time.time()
             failed, heard_any = 0, False
             if todo:
+                await self.app.quiet.wait(lambda: self.stop, lambda why: self.progress.update(paused=True, step=why))
+                if self.stop:
+                    return
+                self.progress["paused"] = False
                 self.progress["step"] = "Getting the listening model ready (the first time it's downloaded, about 145 MB)"
                 try:
-                    await asyncio.to_thread(self._load)
+                    await loop.run_in_executor(low, self._load)
                 except Exception as e:
                     log.exception("Couldn't load the listening model")
                     self.progress["error"] = f"Couldn't get the listening model ready: {e.__class__.__name__}: {e}"[:300]
@@ -389,12 +392,12 @@ class Listener:
             for i, f in enumerate(todo):
                 if self.stop:
                     break
-                while self._watching() and not self.stop:  # never while anyone's watching
-                    self.progress.update(paused=True, step="Waiting until nobody's watching")
-                    await asyncio.sleep(30)
+                await self.app.quiet.wait(lambda: self.stop, lambda why: self.progress.update(paused=True, step=why))
+                if self.stop:
+                    break
                 self.progress.update(paused=False, done=i, step=f.get("title") or "")
                 try:
-                    text = await asyncio.to_thread(self._hear, f)
+                    text = await loop.run_in_executor(low, self._hear, f)
                 except Exception as e:  # one bad clip doesn't stop the rest, and isn't filed as heard
                     failed += 1
                     log.warning("Couldn't listen to %s (%s: %s)", f.get("title"), e.__class__.__name__, e)
@@ -424,6 +427,7 @@ class Listener:
             self.progress["error"] = f"{e.__class__.__name__}: {e}"
         finally:
             self._model = None  # give the memory back
+            low.shutdown(wait=False)
             self.progress.update(running=False, paused=False, step="", finished=time.time())
 
 
