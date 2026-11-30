@@ -205,6 +205,48 @@ async def check_route():
     print("the route: OK")
 
 
+def check_names():
+    from app.security import host_ok, own_names
+    own_names().add("media-box.example.org")
+    for yes in ("10.0.0.5:8410", "10.0.0.5", "127.0.0.1:8410", "localhost:8410", "[fe80::1]:8410", "[::1]", "fe80::1%eth0", "plexbox",
+                "plexbox:8410", "tv.local:8410", "TV.LOCAL", "box.tail1234.ts.net", "nas.home.arpa.", "media-box.example.org", "", "8.8.8.8"):
+        assert host_ok(yes), yes
+    for no in ("evil.example", "evil.example:8410", "10.0.0.5.nip.io", "10-0-0-5.evil.com:8410", "local.evil.com", "evil.com.", "x" * 300 + ".com",
+               "evil.com:80:90", "a b.local", "tv.local/../x", "<script>.local", "0x7f.1", "evil.localx", "rerun.example.com", "\u00e9vil.com", ".local", "a..local"):
+        assert not host_ok(no), no
+    assert host_ok("Rerun.Example.com:443", ["rerun.example.com"]) and not host_ok("evil.rerun.example.com", ["rerun.example.com"])
+    print("names: OK")
+
+
+async def check_rebinding():
+    """A website that points its own name at your server: refused everywhere, whatever else it sends."""
+    chans = {21: {"id": "n", "name": "Nick", "number": 21}}
+    sec = {"lan_only": True, "names": []}
+    touched = []
+    app = types.SimpleNamespace(cfg=types.SimpleNamespace(data={"security": sec, "stream": {"tuners": 4}}), extra_networks=lambda: [],
+                                diag=types.SimpleNamespace(wants=lambda p: False), channel_by_number=lambda n: (touched.append(n), chans.get(n))[1],
+                                plexload=types.SimpleNamespace(active=lambda: True, wanted=0), streams=types.SimpleNamespace(status=lambda: []),
+                                ffmpeg=types.SimpleNamespace(available=True))
+    main.web.state.rerun = app
+    X = ("X-Rerun", "1")
+    evil = ("Host", "evil.example:8410")
+    for path, method in (("/box/warm/21", "POST"), ("/health", "GET"), ("/stream/21.ts", "GET"), ("/api/bootstrap", "GET"), ("/xmltv.xml", "GET"), ("/", "GET"),
+                         ("/api/auth/login", "POST"), ("/static/app.js", "GET")):
+        st, body = await call(path, method, [X, evil, ("X-Forwarded-Host", "10.0.0.5"), ("Cookie", "a=b")])
+        assert st == 403 and "by that name" in body, (path, st, body)
+    assert not touched
+    assert (await call("/box/warm/21", headers=[X, ("Host", "10.0.0.5:8410")]))[0] == 409 and (await call("/health", "GET", [("Host", "tv.local")]))[0] == 200
+    assert (await call("/health", "GET"))[0] == 200, "a player that sends no name"
+    sec["names"] = ["evil.example"]
+    assert (await call("/health", "GET", [evil]))[0] == 200, "a name you've added"
+    sec["names"], sec["lan_only"] = [], False
+    assert (await call("/health", "GET", [evil]))[0] == 200, "open to the internet on purpose: names are up to you"
+    del sec["names"]
+    sec["lan_only"] = True
+    assert (await call("/health", "GET", [evil]))[0] == 403 and (await call("/health", "GET", [("Host", "10.0.0.5")]))[0] == 200, "settings saved before this"
+    print("rebinding: OK")
+
+
 async def check_never_waits_for_plex():
     """The real pieces together: Plex hanging doesn't hold up a tune or a warm for a moment."""
     plex = Plex()
@@ -243,6 +285,8 @@ async def go():
     await check_load()
     await check_loop()
     await check_route()
+    check_names()
+    await check_rebinding()
     await check_never_waits_for_plex()
     print("ALL BOX CHECKS PASSED")
 

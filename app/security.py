@@ -5,7 +5,9 @@ import base64
 import hashlib
 import hmac
 import ipaddress
+import re
 import secrets
+import socket
 import time
 from collections import defaultdict, deque
 
@@ -61,6 +63,59 @@ def ip_allowed(host: str, extra=()) -> bool:
     if ip.version == 6 and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
     return any(ip.version == n.version and ip in n for n in [*HOME_NETWORKS, *extra])
+
+
+# Names that only mean something at home. Anything else with a dot in it could be a public website's.
+_HOME_NAMES = (".local", ".localhost", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".intranet",
+               ".private", ".corp", ".ts.net", ".fritz.box")
+_NAME = re.compile(r"(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*")
+
+
+def host_name(header: str) -> str:
+    """The name or address in a Host header, without its port."""
+    h = (header or "").strip().lower()
+    if h.startswith("["):
+        return h[1:].partition("]")[0]
+    return h.rpartition(":")[0] if h.count(":") == 1 else h
+
+
+def is_name(text: str) -> bool:
+    return bool(_NAME.fullmatch(text))
+
+
+def host_ok(header: str, names=()) -> bool:
+    """Whether a request was sent to an address that's really this computer's.
+
+    A website can point its own name at a computer in your house ("DNS rebinding") and have your browser send
+    it requests as if it were that website's own server: they come from your network, so the home-network
+    rule lets them through. But they say the website's name. Addresses, names without a dot, home-style names
+    (tv.local), this computer's own name and ones you've added in Settings are yours; nothing else is."""
+    h = host_name(header).rstrip(".")
+    if not h:
+        return True  # no name at all (old players): a browser always sends one
+    try:
+        ipaddress.ip_address(h.partition("%")[0])
+        return True
+    except ValueError:
+        pass
+    if not is_name(h):
+        return False
+    if re.fullmatch(r"[0-9x.]+", h):
+        return False  # an address written oddly (0x7f.1): never from anything honest
+    return "." not in h or h.endswith(_HOME_NAMES) or h in names or h in own_names()
+
+
+_OWN: set[str] | None = None
+
+
+def own_names() -> set[str]:
+    global _OWN
+    if _OWN is None:
+        try:
+            _OWN = {socket.gethostname().lower()}
+        except OSError:
+            _OWN = set()
+    return _OWN
 
 
 class Sessions:

@@ -118,7 +118,7 @@ DEFAULT_CONFIG = {
         "promos": True,  # "After the break" before mid-show breaks, and "Tonight at 8" promos
         "tuners": 4,
     },
-    "security": {"lan_only": True, "extra_networks": []},
+    "security": {"lan_only": True, "extra_networks": [], "names": []},
     "rescan_hour": 4,
     "guide_hours": 72,
     # After each scan, add channels for networks (and holidays) that appear in your library.

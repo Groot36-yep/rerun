@@ -43,7 +43,7 @@ from .folders import VIDEO_EXT
 from .ffmpeg import RESOLUTIONS
 from .metadata import test_tmdb_key
 from .plex import PlexClient, PlexError, check_pin, create_pin, find_servers, pick_connection
-from .security import hash_password, verify_password
+from .security import hash_password, is_name, verify_password
 
 COOKIE = "rerun_session"
 log = logging.getLogger("rerun")
@@ -360,13 +360,17 @@ async def put_settings(body: dict, app=Depends(signed_in)):
     if "security" in body:
         sec = body["security"]
         d["security"]["lan_only"] = bool(sec.get("lan_only", True))
-        nets = []
+        nets, names = [], []
         for n in sec.get("extra_networks") or []:
+            n = str(n).strip().lower()
             try:
-                nets.append(str(ipaddress.ip_network(str(n).strip(), strict=False)))
+                nets.append(str(ipaddress.ip_network(n, strict=False)))
             except ValueError:
-                raise HTTPException(400, f"“{n}” isn't a network like 203.0.113.0/24")
-        d["security"]["extra_networks"] = nets
+                # a name Rerun goes by (rerun.example.com), see security.host_ok
+                if "/" in n or not is_name(n) or not any(c.isalpha() for c in n):
+                    raise HTTPException(400, f"“{n}” isn't a network like 203.0.113.0/24, or a name like tv.example.com")
+                names.append(n)
+        d["security"]["extra_networks"], d["security"]["names"] = nets, names
     if "metadata" in body:
         d["metadata"]["online_lookups"] = bool(body["metadata"].get("online_lookups", True))
         d["metadata"]["include_specials"] = bool(body["metadata"].get("include_specials", False))

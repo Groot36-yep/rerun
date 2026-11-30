@@ -20,7 +20,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from . import api, guide, images, seasons
 from .channels import HOLIDAY_CHANNEL_NAMES
 from .core import App
-from .security import ip_allowed
+from .security import host_name, host_ok, ip_allowed
 from .streaming import TunersBusy
 
 log = logging.getLogger("rerun")
@@ -53,6 +53,18 @@ class Guard:
                 log.warning("Refused %s from %s: it isn't on your home network. If that's your Plex server, "
                             "add its address under Settings → Privacy & security.", scope.get("path"), host)
             resp = PlainTextResponse("Rerun only answers devices on your home network.", status_code=403)
+            return await resp(scope, receive, send)
+
+        sec = app.cfg.data["security"] if app else {}
+        asked = next((v.decode("latin-1") for k, v in scope.get("headers", []) if k == b"host"), "")
+        if app and sec.get("lan_only", True) and not host_ok(asked, sec.get("names") or ()):
+            name = host_name(asked)[:100]
+            if name not in self.refused and len(self.refused) < 500:
+                self.refused.add(name)
+                log.warning("Refused a request sent to “%s”: it isn't this computer's address. If it's a name you use for "
+                            "Rerun, open Rerun by its IP address and add it under Settings → Privacy & security.", name)
+            resp = PlainTextResponse("Rerun doesn't go by that name. If it's yours, open Rerun by its IP address and add the "
+                                     "name under Settings, Privacy & security.", status_code=403)
             return await resp(scope, receive, send)
 
         path = scope.get("path", "")

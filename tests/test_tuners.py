@@ -313,6 +313,20 @@ async def check_warm_expires():
     m.reap(later + 999)
     await until(lambda: not m.by_token)
     await settle(m)
+    m = manager()  # flipping back: a channel just left stays on for a while, warmed or not
+    got = await m.subscribe(ch(1))
+    await leave(got)
+    m.reap(got[1].idle_since + streaming.IDLE_GRACE - 1)
+    assert running(m) == [1], "stopped the moment it was left"
+    m.reap(got[1].idle_since + streaming.IDLE_GRACE + 1)
+    await until(lambda: not m.by_token)
+    m.warm(ch(2), "box")
+    await until(lambda: 2 in ALIVE)
+    await leave(await m.subscribe(ch(2)))  # warmed, watched, left
+    m.warm(ch(3), "box")                   # ...and the box moves on to another
+    await asyncio.sleep(0.2)
+    assert running(m) == [2, 3], "the one just left was stopped because another was warmed"
+    await settle(m)
     print("warm channels expire: OK")
 
 

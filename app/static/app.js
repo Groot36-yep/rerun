@@ -2590,8 +2590,8 @@ async function viewSettings() {
         : `Shows are decoded and encoded on the graphics chip, but sized by the processor${e.gpu_why ? ` (the chip-only way didn't work here: ${e.gpu_why})` : ""}.`) : null);
   };
   renderEnc();
-  const sec = { ...s.security, extra_networks: [...s.security.extra_networks] };
-  const extra = h("textarea", { placeholder: "One per line, for example 203.0.113.0/24", oninput: (e) => { sec.extra_networks = e.target.value.split(/\s+/).filter(Boolean); } });
+  const sec = { ...s.security, extra_networks: [...s.security.extra_networks, ...(s.security.names || [])] };
+  const extra = h("textarea", { placeholder: "One per line, for example 203.0.113.0/24, or a name you open Rerun by, like tv.example.com", oninput: (e) => { sec.extra_networks = e.target.value.split(/\s+/).filter(Boolean); } });
   extra.value = sec.extra_networks.join("\n");
   const cur = h("input", { type: "password", autocomplete: "current-password" });
   const nw = h("input", { type: "password", autocomplete: "new-password" });
@@ -2659,7 +2659,7 @@ async function viewSettings() {
       h("p", { class: "hint" }, "Plex apps on a secure connection (Apple TV, phones, app.plex.tv) only load logos from public https addresses. Network logos then come from TMDB through wsrv.nl, and channels without one get a lettered card from placehold.co. Those services only see which logo or channel name is drawn.")),
     settingRow("Privacy & security", "Rerun only answers devices on your home network (and Tailscale) unless you say otherwise.",
       toggle("Home network only", sec.lan_only, (val) => { sec.lan_only = val; }),
-      h("label", null, "Also allow these networks"), extra,
+      h("label", null, "Also allow these networks and names"), extra,
       h("div", { style: { marginTop: "12px" } }, saveNet),
       h("div", { class: "subpanel" },
         h("h3", null, "Password"),
