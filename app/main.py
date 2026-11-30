@@ -258,6 +258,29 @@ async def stream(number: int, request: Request):
     return StreamingResponse(body(), media_type="video/mp2t", headers={"Cache-Control": "no-store"})
 
 
+# ---- for a TV box app on the home network (no sign-in; the same home-network-only guard as everything) ---
+
+@web.post("/box/warm/{number}")
+async def box_warm(number: str, request: Request):
+    """Have a channel ready before it's tuned to: {"number", "ready", "expires"}. 409 with a reason when it
+    can't be had without costing someone: "plex" (Plex is transcoding video) or "tuners" (none to spare)."""
+    if request.headers.get("x-rerun") != "1":  # so a web page in someone's browser can't
+        return JSONResponse({"reason": "header"}, 403)
+    app = _app(request)
+    ch = app.channel_by_number(int(number)) if number.isascii() and number.isdigit() and len(number) < 8 else None
+    if not ch:
+        return JSONResponse({"reason": "channel"}, 404)
+    app.plexload.wanted = time.monotonic()
+    if app.plexload.active():
+        return JSONResponse({"reason": "plex"}, 409)
+    try:
+        st, until = app.streams.warm(ch, (request.client.host if request.client else "").removeprefix("::ffff:"))
+    except TunersBusy:
+        return JSONResponse({"reason": "tuners"}, 409)
+    return JSONResponse({"number": ch["number"], "ready": st.ready(), "expires": round(until, 1)},
+                        headers={"Cache-Control": "no-store"})
+
+
 # ---- used only by Rerun's own ffmpeg, from this machine -----------------------------------
 
 def _local_only(request: Request):

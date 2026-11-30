@@ -205,6 +205,9 @@ async def _plex(app) -> list[str]:
     try:
         trans = (await asyncio.wait_for(plex.get("/transcode/sessions"), 10)).get("TranscodeSession", [])
         lines.append(f"Plex Transcoder jobs: {len(trans)}")
+        load = getattr(app, "plexload", None)
+        if load:
+            lines.append("Warming channels ahead: " + ("paused while Plex transcodes video" if load.active() else "allowed"))
         for t in trans:
             if t.get("videoDecision") == "copy" and not t.get("sourceVideoCodec"):
                 lines.append(f"  live TV buffer: copying the channel as it arrives (cheap), speed {_speed(t)}")

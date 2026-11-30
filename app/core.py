@@ -96,6 +96,8 @@ class App:
         self.music = MusicFinder(self)
         from .characters import Grabber
         self.characters = Grabber(self)
+        from .plexload import PlexLoad
+        self.plexload = PlexLoad(self)
         from .quiet import Quiet
         self.quiet = Quiet(self)
         from .listen import Listener
@@ -138,6 +140,7 @@ class App:
             asyncio.create_task(self._guard(self.streams.reaper, "stream reaper")),
             asyncio.create_task(self._guard(self._daily_rescan, "daily rescan")),
             asyncio.create_task(self._guard(self._ready_logos, "logo maker")),
+            asyncio.create_task(self._guard(self.plexload.loop, "Plex load")),
         ]
         self.picture.start()  # the picture levels of commercials not checked yet (only while nobody's watching)
 

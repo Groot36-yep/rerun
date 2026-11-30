@@ -59,6 +59,7 @@ def head_start(segments: int, lead: float, has_burst: bool) -> float:
     return min(FIRST_BURST, MIN_BURST + max(0.0, TARGET_LEAD - lead))
 QUICK_MIN = 2.0        # without ffmpeg's burst option, top up with quick pieces at least this long
 IDLE_GRACE = 20        # keep a channel warm briefly so flipping back is instant
+WARM = 25.0            # how long a channel warmed ahead (POST /box/warm) stays on with nobody watching
 BAD_FILE_MINUTES = 10
 LIST_ENTRIES = 20000
 
@@ -189,6 +190,7 @@ class ChannelStream:
         self.stopping = False
         self.launch: asyncio.Task | None = None  # starting up (perhaps waiting for that place)
         self.encoding = 0          # pieces being made right now
+        self.warm: dict[str, float] = {}  # who asked for it ahead of watching it, and until when
         self.done = False
         self.restarts: list[float] = []
         self.now_playing = ""
@@ -315,6 +317,14 @@ class ChannelStream:
         self.subs.discard(sub)
         if not self.subs and self.idle_since is None:
             self.idle_since = time.time()
+            self.mgr.trim()
+
+    def ready(self) -> bool:
+        """Whether someone tuning in gets a picture straight away."""
+        return bool(self.gop and self.pat and self.pmt) and not self.stopping and not self.done
+
+    def warmed(self, now: float, but: str = "") -> bool:
+        return any(t > now for who, t in self.warm.items() if who != but)
 
     async def stop(self):
         self.stopping = True
@@ -568,6 +578,7 @@ class StreamManager:
         self.by_channel: dict[str, ChannelStream] = {}
         self.by_token: dict[str, ChannelStream] = {}
         self.bad: dict[str, float] = {}
+        self._retiring: set[asyncio.Task] = set()
 
     async def subscribe(self, ch: dict, who: str = "") -> tuple[Subscriber, ChannelStream]:
         """Watch a channel, starting it if it isn't on. With every tuner in use, channels nobody's watching
@@ -579,9 +590,7 @@ class StreamManager:
         st = self.by_channel.get(ch["id"])
         if st is None or st.done or st.stopping:
             leaving = self._make_room(ch["id"])
-            st = ChannelStream(self, ch)
-            self.by_channel[ch["id"]] = st
-            self.by_token[st.token] = st
+            st = self._add(ch)
             sub = st.subscribe(who)  # watched from the start, so it can't be reclaimed while it starts
             st.launch = asyncio.create_task(self._launch(st, leaving))
         else:
@@ -594,7 +603,52 @@ class StreamManager:
             raise
         return sub, st
 
-    def _make_room(self, cid: str) -> list[ChannelStream]:
+    def _add(self, ch: dict) -> ChannelStream:
+        st = ChannelStream(self, ch)
+        self.by_channel[ch["id"]] = st
+        self.by_token[st.token] = st
+        return st
+
+    def warm(self, ch: dict, who: str) -> tuple[ChannelStream, float]:
+        """Have a channel on, with nobody watching, for WARM seconds: the next tune to it is instant. One per
+        device (`who`): asking for another lets the last one go. It only uses a free place, or one nobody
+        wants: never a watched channel's, nor one another device is keeping warm (TunersBusy instead)."""
+        now = time.time()
+        st = self.by_channel.get(ch["id"])
+        if st is None or st.done or st.stopping:
+            leaving = self._make_room(ch["id"], who)
+            st = self._add(ch)
+            st.launch = asyncio.create_task(self._launch(st, leaving))
+        until = st.warm[who] = now + WARM
+        for other in list(self.by_token.values()):
+            if other is not st and other.warm.pop(who, None) and self._unwanted(other, now):
+                self._retire(other)
+        return st, until
+
+    def _unwanted(self, st: ChannelStream, now: float) -> bool:
+        """Nobody's watching it, it isn't being kept warm, and it wasn't watched a moment ago."""
+        return (not st.subs and not st.stopping and not st.done and not st.warmed(now)
+                and (st.idle_since is None or now - st.idle_since > IDLE_GRACE))
+
+    def _retire(self, st: ChannelStream):
+        st.stopping = True  # from now on nobody joins it
+        task = asyncio.ensure_future(st.stop())
+        self._retiring.add(task)
+        task.add_done_callback(self._retiring.discard)
+
+    def trim(self):
+        """While Plex transcodes video, one channel nobody's watching stays on (the one left last, so flipping
+        back is instant) and the rest are stopped. Watched channels are never touched."""
+        load = getattr(self.app, "plexload", None)
+        if not load or not load.active():
+            return
+        extra = sorted((s for s in self.by_token.values() if not s.subs and not s.stopping and not s.done),
+                       key=lambda s: (s.idle_since is not None, s.idle_since or s.started))
+        for s in extra[:-1]:
+            log.info("Channel %s stopped early: nobody's watching it, and Plex is transcoding", s.number)
+            self._retire(s)
+
+    def _make_room(self, cid: str, warming: str = "") -> list[ChannelStream]:
         """The channels to wait for before another may start ([] if there's a free tuner), told to stop so no
         one joins them. A channel holds its place until its encoder has exited, and the one that's coming
         takes its place right away, so the same place can't be promised twice: the next to ask sees both,
@@ -603,8 +657,13 @@ class StreamManager:
         on = list(self.by_token.values())  # in here until its encoder has exited
         need = len(on) + 1 - tuners
         spare = [s for s in on if not s.subs or s.stopping or s.done]
-        # this channel's own old stream first, then ones already stopping, then the one idle longest
-        spare.sort(key=lambda s: (s.cid != cid, not (s.stopping or s.done), s.idle_since or s.started))
+        if warming:  # someone else's warm channel is theirs
+            now = time.time()
+            spare = [s for s in spare if s.stopping or s.done or not s.warmed(now, warming)]
+        # this channel's own old stream first, then ones already stopping, then ones that were only warmed,
+        # then the one left longest ago
+        spare.sort(key=lambda s: (s.cid != cid, not (s.stopping or s.done), s.idle_since is not None,
+                                  s.idle_since or s.started))
         if need > len(spare):
             raise TunersBusy()
         leaving = spare[:max(0, need)]
@@ -641,12 +700,15 @@ class StreamManager:
 
     async def reaper(self):
         while True:
-            await asyncio.sleep(5)
-            now = time.time()
-            self.bad = {k: v for k, v in self.bad.items() if v > now}
-            for st in list(self.by_channel.values()):
-                if not st.subs and st.idle_since and now - st.idle_since > IDLE_GRACE and not st.stopping:
-                    await st.stop()
+            await asyncio.sleep(1)
+            self.reap(time.time())
+
+    def reap(self, now: float):
+        self.bad = {k: v for k, v in self.bad.items() if v > now}
+        for st in list(self.by_token.values()):
+            if self._unwanted(st, now):
+                self._retire(st)
+        self.trim()
 
     async def stop_channel(self, cid: str):
         st = self.by_channel.get(cid)
@@ -654,7 +716,7 @@ class StreamManager:
             await st.stop()
 
     async def stop_all(self):
-        for st in list(self.by_channel.values()):
+        for st in list(self.by_token.values()):
             await st.stop()
 
     def status(self) -> list[dict]:

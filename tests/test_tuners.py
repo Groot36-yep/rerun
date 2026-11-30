@@ -1,11 +1,13 @@
 """Tuner checks: idle channels make room, watched ones never do. Run: python tests/test_tuners.py
 
 Stand-in "encoders" are real processes, so "has the old one exited before the new one starts?" is
-answered by the processes themselves, not by what the code believes."""
+answered by the processes themselves, not by what the code believes. (Plain programs: Windows' own Python
+starts a chain of launchers for each, and killing those in a hurry sometimes took the test down with them.)"""
 import asyncio
 import os
 import sys
 import tempfile
+import time
 import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -23,7 +25,7 @@ class FF:
     has_burst = True
 
     def joiner_cmd(self, *_a):
-        return [sys.executable, "-c", "import sys,time\nwhile True:\n sys.stdout.buffer.write(b'G'+bytes(187));sys.stdout.flush();time.sleep(0.05)"]
+        return ["ping", "-t", "127.0.0.1"] if os.name == "nt" else ["sleep", "1000"]
 
 
 _real_spawn = ChannelStream._spawn_joiner
@@ -43,8 +45,10 @@ ChannelStream._spawn_joiner = spawn
 def manager():
     ALIVE.clear()
     OVER.clear()
-    app = types.SimpleNamespace(cfg=types.SimpleNamespace(data={"stream": {"tuners": TUNERS}}), ffmpeg=FF())
-    return StreamManager(app, 1)
+    app = types.SimpleNamespace(cfg=types.SimpleNamespace(data={"stream": {"tuners": TUNERS}}), ffmpeg=FF(), plexload=types.SimpleNamespace(on=False))
+    app.plexload.active = lambda: app.plexload.on
+    app.streams = StreamManager(app, 1)
+    return app.streams
 
 
 def ch(n):
@@ -240,9 +244,165 @@ async def check_encoder_outliving_stop():
     print("slow encoders: OK")
 
 
+async def until(test, seconds=5.0):
+    end = time.monotonic() + seconds
+    while not test():
+        assert time.monotonic() < end, "it never happened"
+        await asyncio.sleep(0.02)
+
+
+async def leave(got):
+    got[1].unsubscribe(got[0])
+    await asyncio.sleep(0.02)
+
+
+async def check_warm():
+    """A channel kept ready ahead of watching it."""
+    m = manager()
+    st, until_ = m.warm(ch(1), "box")
+    assert abs(until_ - time.time() - streaming.WARM) < 0.5 and not st.subs and not st.ready(), "ready before it had a picture"
+    await until(lambda: 1 in ALIVE)
+    st.gop, st.pat, st.pmt = [b"x"], b"p", b"m"
+    assert st.ready() and m.warm(ch(1), "box")[0] is st
+    sub, same = await m.subscribe(ch(1))
+    assert same is st and len(ALIVE) == 1, "tuning to the warm channel started it again"
+    await leave((sub, st))
+    # one for each device: the second request replaces the first
+    m2 = manager()
+    a, _ = m2.warm(ch(1), "box")
+    b, _ = m2.warm(ch(2), "box")
+    await until(lambda: 1 not in running(m2) and 2 in running(m2))
+    c, _ = m2.warm(ch(3), "another box")
+    assert running(m2) == [2, 3], "another device's warm channel was taken"
+    b2, t1 = m2.warm(ch(2), "box")
+    assert b2 is b and t1 >= b.warm["box"] - 0.01 and running(m2) == [2, 3]
+    # but a channel that's watched, or was a moment ago, isn't stopped by warming another
+    got = await m2.subscribe(ch(2))
+    m2.warm(ch(4), "box")
+    assert 2 in running(m2)
+    await leave(got)
+    m2.warm(ch(5), "box")
+    await until(lambda: 4 not in running(m2))
+    assert 2 in running(m2), "flipping back should still be instant"
+    for x in (m, m2):
+        await settle_one(x)
+    print("warming: OK")
+
+
+async def settle_one(m):
+    await m.stop_all()
+    await until(lambda: not m.by_token)
+
+
+async def check_warm_expires():
+    m = manager()
+    st, end = m.warm(ch(1), "box")
+    await until(lambda: 1 in ALIVE)
+    m.reap(end - 0.5)
+    assert running(m) == [1], "stopped early"
+    _, later = m.warm(ch(1), "box")
+    assert later >= end
+    m.reap(end + 0.001 if later > end + 0.002 else end - 0.001)
+    assert running(m) == [1], "asking again should have kept it on"
+    got = await m.subscribe(ch(1))
+    m.reap(later + 999)
+    assert running(m) == [1], "expired under someone watching it"
+    await leave(got)
+    m.reap(time.time() + 1)
+    assert running(m) == [1], "left a moment ago"
+    m.reap(later + 999)
+    await until(lambda: not m.by_token)
+    await settle(m)
+    print("warm channels expire: OK")
+
+
+async def check_warm_costs_nobody():
+    m = manager()
+    got = {n: await m.subscribe(ch(n)) for n in (1, 2, 3, 4)}
+    try:
+        m.warm(ch(5), "box")
+        raise SystemExit("warmed with every tuner watched")
+    except TunersBusy:
+        pass
+    assert running(m) == [1, 2, 3, 4]
+    await leave(got[1])
+    m.warm(ch(5), "box")  # 1 isn't watched any more: its place is free to use
+    await until(lambda: running(m) == [2, 3, 4, 5])
+    try:
+        m.warm(ch(6), "another box")
+        raise SystemExit("took another device's warm channel to warm one")
+    except TunersBusy:
+        pass
+    m.warm(ch(6), "box")  # its own it may replace
+    await until(lambda: running(m) == [2, 3, 4, 6])
+    await m.subscribe(ch(7))  # and watching beats warming, whoever's it is
+    assert running(m) == [2, 3, 4, 7]
+    await settle(m)
+    m = manager()  # watching takes a warm channel before one that was just watched
+    got = {n: await m.subscribe(ch(n)) for n in (1, 2, 3)}
+    await leave(got[1])
+    await asyncio.sleep(0.05)
+    m.warm(ch(4), "box")
+    await m.subscribe(ch(5))
+    assert running(m) == [1, 2, 3, 5], f"the warm one should have made room: {running(m)}"
+    await settle(m)
+    m = manager()  # warmed and refused at the same moment: never more than the tuners
+    res = await asyncio.gather(*(asyncio.to_thread(lambda: None) for _ in range(2)))
+    for i in range(8):
+        try:
+            m.warm(ch(i), f"box {i}")
+        except TunersBusy:
+            pass
+    assert len(m.by_token) == TUNERS and res
+    await settle(m)
+    print("warming costs nobody a channel: OK")
+
+
+async def check_plex_transcoding():
+    """While Plex transcodes video, one channel nobody's watching stays (the last one left) and the rest go at
+    once; watched ones are never touched, and tuning works as always."""
+    m = manager()
+    got = {n: await m.subscribe(ch(n)) for n in (1, 2, 3)}
+    for n in (1, 2):
+        await leave(got[n])
+    m.warm(ch(4), "box")
+    await until(lambda: 4 in ALIVE)
+    assert running(m) == [1, 2, 3, 4]
+    m.trim()
+    assert running(m) == [1, 2, 3, 4], "Plex isn't transcoding: nothing to hold back"
+    m.app.plexload.on = True
+    m.trim()
+    assert running(m) == [2, 3], f"the last one left (2) and the watched one (3) stay: {running(m)}"
+    keep = got[3][0]
+    for n in range(10, 20):  # surfing, with someone else watching 3
+        g = await m.subscribe(ch(n))
+        await leave(g)
+        idle = [s for s in m.by_token.values() if not s.subs and not s.stopping]
+        assert len(idle) <= 1 and idle[0].number == n, [s.number for s in idle]
+        assert keep in got[3][1].subs and 3 in running(m)
+    back = await m.subscribe(ch(19))
+    assert back[1].idle_since is None and ALIVE[19].returncode is None, "flipping back started it again"
+    for n in (21, 22):  # every tuner can still be watched
+        await m.subscribe(ch(n))
+    assert running(m) == [3, 19, 21, 22]
+    m.trim()
+    m.reap(time.time())
+    assert running(m) == [3, 19, 21, 22], "a watched channel was stopped"
+    await settle(m)
+    m = manager()  # when all that's unwatched is warm, one may stay
+    m.warm(ch(1), "a")
+    m.warm(ch(2), "b")
+    m.app.plexload.on = True
+    m.reap(time.time())
+    await until(lambda: len(m.by_token) == 1)
+    await settle(m)
+    print("while Plex transcodes: OK")
+
+
 async def main():
     for f in (check_reclaim, check_race, check_not_blocking, check_leaving_while_waiting,
-              check_leaving_while_starting, check_surf,
+              check_leaving_while_starting, check_warm, check_warm_expires, check_warm_costs_nobody, check_plex_transcoding,
+              check_surf,
               check_encoder_outliving_stop):
         await asyncio.wait_for(f(), 60)
     print("ALL TUNER CHECKS PASSED")
