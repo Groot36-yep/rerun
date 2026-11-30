@@ -187,6 +187,8 @@ class ChannelStream:
         self.started = time.time()
         self.idle_since: float | None = None
         self.stopping = False
+        self.launch: asyncio.Task | None = None  # starting up (perhaps waiting for that place)
+        self.encoding = 0          # pieces being made right now
         self.done = False
         self.restarts: list[float] = []
         self.now_playing = ""
@@ -276,6 +278,8 @@ class ChannelStream:
                     log.error("Channel %s keeps failing; giving up for now", self.number)
                     break
                 await asyncio.sleep(1)
+                if self.stopping:
+                    break
                 await self._spawn_joiner()
         except Exception:
             log.exception("Channel %s stream error", self.number)
@@ -321,6 +325,24 @@ class ChannelStream:
                 await asyncio.wait_for(asyncio.shield(self._task), 5)
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 pass
+
+    async def gone(self, limit: float = 8.0) -> bool:
+        """Stop, and wait until no encoder of this channel's is running any more (a piece that was just
+        starting up can outlast stop()). False if one still is after `limit` seconds."""
+        until = time.monotonic() + limit
+        await self.stop()
+        if self.launch:  # it was still waiting for a place itself: not gone until that's settled
+            await asyncio.wait({self.launch}, timeout=limit)
+            if self.launch:
+                return False
+            await self.stop()
+        while self.encoding or any(p is not None and p.returncode is None for p in (self.proc, self.seg_proc)):
+            if time.monotonic() > until:
+                log.warning("Channel %s is still shutting down after %.0f seconds", self.number, limit)
+                return False
+            await _kill(self.seg_proc)
+            await asyncio.sleep(0.02)
+        return True
 
     # ---- pieces -----------------------------------------------------------------------
     async def plan(self) -> dict:
@@ -546,20 +568,71 @@ class StreamManager:
         self.by_channel: dict[str, ChannelStream] = {}
         self.by_token: dict[str, ChannelStream] = {}
         self.bad: dict[str, float] = {}
-        self._lock = asyncio.Lock()
 
     async def subscribe(self, ch: dict, who: str = "") -> tuple[Subscriber, ChannelStream]:
-        async with self._lock:
-            st = self.by_channel.get(ch["id"])
-            if st is None or st.done or st.stopping:
-                tuners = int(self.app.cfg.data["stream"].get("tuners") or 4)
-                if len([s for s in self.by_channel.values() if not s.done]) >= tuners:
-                    raise TunersBusy()
-                st = ChannelStream(self, ch)
-                self.by_channel[ch["id"]] = st
-                self.by_token[st.token] = st
+        """Watch a channel, starting it if it isn't on. With every tuner in use, channels nobody's watching
+        make room, the one left longest ago first; only when all of them have viewers is it TunersBusy.
+
+        Choosing happens without a pause, so two people tuning at once can't be given the same place.
+        Waiting for the old channel's encoder to exit is done by the new channel alone (see _launch):
+        nobody else's tuning waits on it."""
+        st = self.by_channel.get(ch["id"])
+        if st is None or st.done or st.stopping:
+            leaving = self._make_room(ch["id"])
+            st = ChannelStream(self, ch)
+            self.by_channel[ch["id"]] = st
+            self.by_token[st.token] = st
+            sub = st.subscribe(who)  # watched from the start, so it can't be reclaimed while it starts
+            st.launch = asyncio.create_task(self._launch(st, leaving))
+        else:
+            sub = st.subscribe(who)
+        try:
+            if st.launch and not await asyncio.shield(st.launch):
+                raise TunersBusy()
+        except BaseException:  # refused, or the viewer left while it was starting
+            st.unsubscribe(sub)
+            raise
+        return sub, st
+
+    def _make_room(self, cid: str) -> list[ChannelStream]:
+        """The channels to wait for before another may start ([] if there's a free tuner), told to stop so no
+        one joins them. A channel holds its place until its encoder has exited, and the one that's coming
+        takes its place right away, so the same place can't be promised twice: the next to ask sees both,
+        and has to wait for one more."""
+        tuners = int(self.app.cfg.data["stream"].get("tuners") or 4)
+        on = list(self.by_token.values())  # in here until its encoder has exited
+        need = len(on) + 1 - tuners
+        spare = [s for s in on if not s.subs or s.stopping or s.done]
+        # this channel's own old stream first, then ones already stopping, then the one idle longest
+        spare.sort(key=lambda s: (s.cid != cid, not (s.stopping or s.done), s.idle_since or s.started))
+        if need > len(spare):
+            raise TunersBusy()
+        leaving = spare[:max(0, need)]
+        for s in leaving:
+            if not (s.stopping or s.done):
+                log.info("Channel %s makes room for another (nobody was watching it)", s.number)
+            s.stopping = True
+        return leaving
+
+    async def _launch(self, st: ChannelStream, leaving: list[ChannelStream]) -> bool:
+        ok = False
+        try:
+            ok = all(await asyncio.gather(*(s.gone() for s in leaving))) and not st.stopping
+            if ok:
                 await st.start()
-            return st.subscribe(who), st
+                ok = not st.stopping
+        except Exception:
+            ok = False
+            log.exception("Channel %s couldn't start", st.number)
+        finally:
+            if not ok:
+                st.done = st.stopping = True
+                for sub in list(st.subs):
+                    sub.end()
+                await st.stop()
+                self.forget(st)
+            st.launch = None
+        return ok
 
     def forget(self, st: ChannelStream):
         if self.by_channel.get(st.cid) is st:
@@ -572,7 +645,7 @@ class StreamManager:
             now = time.time()
             self.bad = {k: v for k, v in self.bad.items() if v > now}
             for st in list(self.by_channel.values()):
-                if not st.subs and st.idle_since and now - st.idle_since > IDLE_GRACE:
+                if not st.subs and st.idle_since and now - st.idle_since > IDLE_GRACE and not st.stopping:
                     await st.stop()
 
     async def stop_channel(self, cid: str):
@@ -670,6 +743,18 @@ class StreamManager:
         st = self.by_token.get(token)
         if st is None or st.stopping:
             return
+        st.encoding += 1
+        making = self._piece(st)
+        try:
+            async for chunk in making:
+                yield chunk
+        finally:
+            try:
+                await making.aclose()  # its encoder is stopped now, not whenever it's tidied up
+            finally:
+                st.encoding -= 1
+
+    async def _piece(self, st: ChannelStream):
         lead = (st.cursor - time.time()) if st.cursor is not None else 0.0
         plan = await st.plan()
         item, dur, burst = plan["item"], max(0.5, plan["dur"]), plan["burst"]
@@ -731,12 +816,16 @@ class StreamManager:
         try:
             hw_decode = True
             for _attempt in range(5):
+                if st.stopping:
+                    break
                 spawned = time.time()
                 proc = await asyncio.create_subprocess_exec(
                     *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
                 st.seg_proc = proc
+                if st.stopping:  # stopped while it was starting up (it's killed below)
+                    break
                 err = bytearray()
                 err_task = asyncio.create_task(_drain(proc.stderr, err))
                 first = await _first_data(proc, err, chip=kind == "media" and "-hwaccel" in cmd)
