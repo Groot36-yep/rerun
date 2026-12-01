@@ -415,8 +415,9 @@ class MusicFinder:
         self._note(f"Found the real video for {found} of the {len(order)} songs looked up.")
 
     # ---- downloading ----------------------------------------------------------------------
-    def start_download(self, keys: list[str], budget: int):
-        todo = [k for k in keys if (self.index.get(k) or {}).get("vid") and not self.have(self.index[k])]
+    def start_download(self, keys: list[str], budget: int, again: bool = False):
+        """`again`: even the ones there already are (in a better picture: the old file stays until the new one's here)."""
+        todo = [k for k in keys if (self.index.get(k) or {}).get("vid") and (again or not self.have(self.index[k]))]
         if not todo:
             raise ValueError("Nothing to download")
         self._begin(self._download, todo, int(budget))
@@ -436,11 +437,12 @@ class MusicFinder:
                 break
             s = self.index[k]
             dest = file_for(s, s["vid"]["id"])
+            tall = self.app.xmas_music.height() if s.get("xmas") else HEIGHT    # (MTV's are as they aired)
             self.progress.update(done=n, step=f"Downloading {s['artist']} – {s['title']}")
             try:
                 path, info = await asyncio.to_thread(youtube.download, s["vid"]["url"], str(OWN / "_new"),
                                                       f"{safe(s['artist'], 40)} [{s['vid']['id']}]",
-                                                      self.app.ffmpeg.ffmpeg, None, lambda: self.stop, HEIGHT)
+                                                      self.app.ffmpeg.ffmpeg, None, lambda: self.stop, tall)
                 refused = 0
             except Exception as e:
                 if self.stop:
@@ -457,7 +459,10 @@ class MusicFinder:
             (dest.parent / (dest.name + ".mv.json")).write_text(json.dumps(
                 {f: s.get(f) for f in ("artist", "title", "album", "label", "year", "director")} | {"source": s["vid"]["url"]}),
                 encoding="utf-8")
-            s["file"] = str(dest.relative_to(OWN)).replace(os.sep, "/")
+            was, s["file"], s["h"] = s.get("file"), str(dest.relative_to(OWN)).replace(os.sep, "/"), tall
+            if was and was != s["file"]:
+                (OWN / was).unlink(missing_ok=True)
+                (OWN / (was + ".mv.json")).unlink(missing_ok=True)
             used += dest.stat().st_size
             got += 1
             await asyncio.to_thread(atomic_write_json, INDEX, self.index)

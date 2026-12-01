@@ -28,6 +28,7 @@ SCENES = DATA_DIR / "christmas scenes"
 OWN_SCENES = SCENES / "yours"
 BEFORE_AI = "20220101"      # what's posted from here on might not have been made by anybody
 TAKE, SKIP = 300, 20        # how much of a long video is taken, and from how far in
+QUALITY, QUALITIES = 720, (480, 720, 1080)
 START, SAY, BEFORE_END = 5.0, 10.0, 14.0    # what's playing: from 5 s in, for 10 s; and again, from 14 s before the end
 CHRISTMASSY = re.compile(r"christmas|xmas|x-mas|holiday|noel|navidad|yule|santa|winter", re.I)
 
@@ -176,6 +177,21 @@ class XmasMusic:
     def conf(self) -> dict:
         return self.app.cfg.data.setdefault("xmas_music", {})
 
+    def height(self) -> int:
+        """How many lines its videos are downloaded at."""
+        h = self.conf().get("quality")
+        return h if h in QUALITIES else QUALITY
+
+    def set_height(self, h: int):
+        if h not in QUALITIES:
+            raise ValueError("Choose 480p, 720p or 1080p")
+        self.conf()["quality"] = h
+        self.app.cfg.save()
+
+    def lower(self, r: dict) -> bool:
+        """It's here, from YouTube, at less than you'd like now. (The first ones were all 480.)"""
+        return bool(r.get("vid")) and not r.get("up") and self.m.have(r) and int(r.get("h") or 480) < self.height()
+
     def mine(self) -> dict[str, dict]:
         return {k: r for k, r in self.m.index.items() if r.get("xmas")}
 
@@ -213,7 +229,7 @@ class XmasMusic:
         for k, r in self.mine().items():
             v = r.get("vid") or {}
             rows.append({"key": k, "artist": r["artist"], "title": r["title"], "year": r.get("year") or 0, "n": r.get("n", 0), "have": self.m.have(r),
-                         "fireside": self.fireside(r), "can": bool(r.get("part") or r.get("path")), "own": bool(r.get("own")), "up": bool(r.get("up")), "off": bool(r.get("off")), "why": r.get("why", ""),
+                         "fireside": self.fireside(r), "can": bool(r.get("part") or r.get("path")), "own": bool(r.get("own")), "up": bool(r.get("up")), "lower": self.lower(r), "off": bool(r.get("off")), "why": r.get("why", ""),
                          "video": {f: v.get(f) for f in ("id", "url", "title", "uploader", "duration", "views")} if v else None})
         rows.sort(key=lambda x: x["n"])
         size = 0
@@ -227,7 +243,7 @@ class XmasMusic:
             free = shutil.disk_usage(DATA_DIR).free
         except OSError:
             free = 0
-        return {"songs": rows, "playlist": self.conf().get("playlist"), "bytes": size, "free": free, "progress": self.m.progress}
+        return {"songs": rows, "quality": self.height(), "playlist": self.conf().get("playlist"), "bytes": size, "free": free, "progress": self.m.progress}
 
     # ---- looking -----------------------------------------------------------------------------
     def start(self, pid: str, title: str = ""):
@@ -261,7 +277,7 @@ class XmasMusic:
         moved = False
         for n, (k, s) in enumerate(songs.items()):
             old = m.index.get(k) or {}
-            keep = {f: old[f] for f in ("v", "why", "vid", "file", "off", "director", "up") if f in old}
+            keep = {f: old[f] for f in ("v", "why", "vid", "file", "off", "director", "up", "h") if f in old}
             if old.get("year") and not s["year"]:  # the music library knew what album it's from
                 s.update(year=old["year"], album=old.get("album") or s["album"])
             m.index[k] = {**s, **keep, "label": old.get("label") or "", "xmas": True, "n": n}
@@ -385,8 +401,8 @@ class XmasMusic:
             f = music.OWN / r["file"]
             f.unlink(missing_ok=True)
             Path(f"{f}.mv.json").unlink(missing_ok=True)
-        r.pop("file", None)
-        r.pop("up", None)
+        for x in ("file", "up", "h"):
+            r.pop(x, None)
 
     async def add_file(self, name: str, part: Path, key: str = "") -> str:
         """A video file of your own, already here as `part`: for a song on the list, or a new one named after the file."""

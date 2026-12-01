@@ -817,6 +817,59 @@ async def check_own_videos():
             raise SystemExit(f"took {bad}")
         except ValueError:
             pass
+    # the picture: 720 unless you say otherwise, and what came at less can be had again without losing it meanwhile
+    tall = []
+
+    def at(url, folder, name, ff, p, stop, height, *_a, **_k):
+        tall.append(height)
+        return download(url, folder, name)
+    youtube.download = at
+    assert xm.height() == 720 and xm.summary()["quality"] == 720
+    xm.start_videos([link("aaaaaaaaaa2")], w)
+    await m.task
+    assert tall == [720] and m.index[w]["h"] == 720 and not xm.lower(m.index[w])
+    for bad in (0, 144, 2160, "720", None):
+        try:
+            xm.set_height(bad)
+            raise SystemExit(f"took {bad}")
+        except ValueError:
+            pass
+    xm.set_height(1080)
+    assert xm.lower(m.index[w]) and [s["lower"] for s in xm.summary()["songs"]] == [True, False]
+    try:
+        m.start_download([w], 10 ** 9)
+        raise SystemExit("downloaded what it has")
+    except ValueError:
+        pass
+    f, there = music.OWN / m.index[w]["file"], []
+
+    def slow(*a, **k):
+        there.append(f.is_file())
+        return at(*a, **k)
+    youtube.download = slow
+    m.start_download([w], 10 ** 9, True)
+    await m.task
+    assert tall == [720, 1080] and there == [True] and f.is_file() and m.index[w]["h"] == 1080 and not xm.lower(m.index[w]), "there's a moment with no video"
+    m.index[w].pop("h")             # (one from before this could be chosen was 480)
+    assert xm.lower(m.index[w])
+    xm.start("2", "x")
+    await m.task
+    m.index[w]["up"] = True
+    assert not xm.lower(m.index[w]), "a file of your own is to be replaced from YouTube"
+    m.index[w].pop("up")
+    xm.set_height(480)
+    assert not xm.lower(m.index[w])
+    app.cfg.data["xmas_music"]["quality"] = "junk"
+    assert xm.height() == 720
+    other = music.key_of("Korn", "Blind")     # MTV's are still as they aired
+    m.index[other] = {"artist": "Korn", "title": "Blind", "album": "", "label": "", "year": 1994, "vid": {"id": "kkkkkkkkkkk", "url": link("kkkkkkkkkkk")}}
+    m.start_download([other], 10 ** 9)
+    await m.task
+    assert tall[-1] == 480
+    del m.index[other]
+    xm.remove(w)
+    got.clear()
+    youtube.download = download
     # a link for a song: whatever it's called, it's that song's, and it's downloaded
     xm.start_videos([link("aaaaaaaaaa2")], w)
     await m.task

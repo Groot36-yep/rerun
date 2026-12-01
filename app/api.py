@@ -1348,7 +1348,8 @@ async def xmas_music_download(body: dict, app=Depends(signed_in)):
     try:
         mine = app.xmas_music.mine()
         gb = min(max(float(body.get("budget_gb") or 5), 0.2), 200)
-        app.music.start_download([k for k in map(str, body.get("keys") or []) if k in mine], int(gb * 1e9))
+        keys, again = [k for k in map(str, body.get("keys") or []) if k in mine], bool(body.get("again"))
+        app.music.start_download([k for k in keys if app.xmas_music.lower(mine[k])] if again else keys, int(gb * 1e9), again)
     except (ValueError, RuntimeError) as e:
         raise HTTPException(400, str(e))
     return {"ok": True}
@@ -1410,6 +1411,15 @@ async def xmas_music_behind_remove(name: str, app=Depends(signed_in)):
 async def xmas_music_off(body: dict, app=Depends(signed_in)):
     mine = app.xmas_music.mine()
     app.music.set_off([k for k in map(str, body.get("keys") or []) if k in mine], bool(body.get("off", True)))
+    return {"ok": True}
+
+
+@router.put("/christmas/music/quality")
+async def xmas_music_quality(body: dict, app=Depends(signed_in)):
+    try:
+        app.xmas_music.set_height(int(body.get("height") or 0))
+    except (ValueError, TypeError):
+        raise HTTPException(400, "Choose 480p, 720p or 1080p")
     return {"ok": True}
 
 

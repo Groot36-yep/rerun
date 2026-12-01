@@ -1446,6 +1446,7 @@ async function viewXmasMusic() {
 
   const draw = () => {
     const busy = d.progress.running, S = d.songs, on = S.filter((s) => !s.off);
+    const low = on.filter((s) => s.lower);
     const get = on.filter((s) => s.video && !s.have), fire = on.filter((s) => !s.have && !s.fireside && !s.video && s.can);
     const ready = S.filter((s) => s.have || s.fireside).length, name = (id) => ((lists || []).find((l) => l.id === id) || {}).title || "";
     fill(head, pageHead("Holidays", "Christmas music channel",
@@ -1481,10 +1482,15 @@ async function viewXmasMusic() {
       S.length ? h("div", { class: "xm-chips", role: "group", "aria-label": "Show" }, Object.entries(tabs).map(([k, l]) => h("button", { class: "xm-chip" + (k === show ? " on" : ""), "aria-pressed": k === show ? "true" : "false",
         onclick: () => { show = k; draw(); } }, `${k} ${l.length}`))) : null,
       S.length ? h("div", { class: "xm-songs" }, tabs[show].length ? tabs[show].map(row) : h("p", { class: "muted xm-none" }, "None of these.")) : null,
+      h("div", { class: "xm-form xm-quality" },
+        h("label", { class: "xm-ask", for: "xm-q" }, "Picture"),
+        select([["480", "480p, smallest files"], ["720", "720p, recommended"], ["1080", "1080p, biggest files"]], String(d.quality), (x) => call("/quality", { height: Number(x) }, `New videos will be ${x}p`, "PUT"), { id: "xm-q" })),
       S.length ? h("div", { class: "xm-form" },
         select([["5", "Use up to 5 GB"], ["10", "Use up to 10 GB"], ["25", "Use up to 25 GB"]], String(gb), (x) => { gb = Number(x); }, { "aria-label": "Space to use" }),
         h("button", { class: "btn primary", disabled: busy || !get.length, onclick: () => call("/download", { keys: get.map((s) => s.key), budget_gb: gb }, "Downloading") },
-          get.length ? `Download ${plural(get.length, "video")}` : "Nothing left to download")) : null,
+          get.length ? `Download ${plural(get.length, "video")}` : "Nothing left to download"),
+        low.length ? h("button", { class: "btn", disabled: busy, onclick: () => call("/download", { keys: low.map((s) => s.key), budget_gb: gb, again: true }, "Getting them again") },
+          `Get ${plural(low.length, "video")} again in ${d.quality}p`) : null) : null,
       adder());
     const list = two.querySelector(".xm-songs");
     if (list) { list.scrollTop = scrolled; list.addEventListener("scroll", () => { scrolled = list.scrollTop; }); }
