@@ -3,6 +3,7 @@ them, in real rendered video. Needs ffmpeg. No internet needed. Run: python test
 import asyncio
 import io
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -14,7 +15,7 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ["RERUN_DATA"] = tempfile.mkdtemp()
 
-from PIL import Image  # noqa: E402
+from PIL import Image, ImageChops  # noqa: E402
 
 from app import channels, music, streaming, xmaskit as K, xmaslook as X, xmasmusic as M, xmasscenes as Z, xmastunes as T, youtube  # noqa: E402
 from app.catalog import Catalog  # noqa: E402
@@ -456,9 +457,80 @@ def check_looks():
     assert T._plain("¡José’s “Noël”!") == "JOSE'S NOEL!" and T._wide("AB") == 9
     k = T.Knit({"title": "A" * 90, "label": "B" * 90, "t": DEC})
     assert all(len(r) == k.cols for r in [[0] * k.cols]) and k.hh < K.G, "it's taller than the screen has room for"
-    low = k.frame(0.9, 10).getchannel("A").point([0] * 200 + [255] * 56).getbbox()[1]
-    assert low > k.frame(4, 10).getchannel("A").point([0] * 200 + [255] * 56).getbbox()[1] + 40, "it isn't knitted a row at a time"
+    check_knitting()
     print("how it says it: OK")
+
+
+def check_knitting():
+    """Somebody who knits is going to see this."""
+    k = next(x for x in (T.Knit({"title": "Let It Snow!" + " Let It Snow!" * (1 + n % 2) + " " * n + "!" * (n // 4), "label": "Dean Martin", "t": DEC}) for n in range(40)) if x.band[1] > x.band[0])
+    assert all(len(set(row)) <= 2 for row in k.grid), "three colors in a round"
+    at = [k.place(i / 30) for i in range(round(k.OFF * 30) + 1)]
+    for (r0, d0), (r1, d1) in zip(at, at[1:]):
+        assert (r1 == r0 and d1 >= d0) or (r1 == r0 - 1 and d0 > k.cols and d1 < 1), f"it goes backwards, or skips: {r0, d0} {r1, d1}"
+        step = d1 - d0 if r1 == r0 else d1 - d0 + k.cols + k.BACK
+        assert step * k.SW < 112, f"it hops about: {step * k.SW:.0f} across in a frame"
+    assert at[0][0] == k.ROUNDS - 1 and at[-1][0] == -1 and at[-1][1] >= k.cols, "it isn't all knitted and bound off"
+    assert {r for r, _ in at} == set(range(-1, k.ROUNDS))
+    slow = [k.worked(i / 30) for i in range(round(k.UP * 30), round(k.SLOW_END * 30) + 1)]
+    assert abs(slow[-1] - k.SLOW) < 0.2 and max(b - a for a, b in zip(slow, slow[1:])) < 0.12, "too quick to see how it's done"
+    assert all(b >= a for a, b in zip(slow, slow[1:]))
+    # what's knitted is on the right of the needle, a round higher than what's waiting on the left
+    t = next(i / 30 for i in range(90, 160) if k.place(i / 30)[0] in (1, 2, 3) and 60 < k.place(i / 30)[1] < 90)
+    row, done = k.place(t)
+    wx = k.cols * k.SW - int(done) * k.SW
+    f = k.frame(t, 12).getchannel("A").point([0] * 235 + [255] * 21)
+
+    def edge(x):        # the top of the knitting, looked for from below: the yarn's in the air above it
+        for y in range(K.G - 1, 0, -1):
+            if max(f.crop((x, y, x + 24, y + 1)).getdata()) == 0:
+                return y + 1
+    for i in range(round(12 * 15)):     # all of it can be drawn
+        k.frame(i / 15, 12)
+    left, right = edge(wx - 420), edge(min(K.W - 30, wx + 420))
+    assert 3 <= left - right <= 12 and edge(wx - 4) < right - 8, f"it isn't held up where it's being worked: {left} {edge(wx - 4)} {right}"
+    # a stitch at a time: in, round, through, off
+    each = (k.SLOW_END - k.UP) / k.SLOW
+    seen = [k.frame(k.UP + each * (1 + q), 12).tobytes() for q in (0.05, 0.27, 0.45, 0.62, 0.85)]
+    assert len(set(seen)) == 5, "a stitch isn't made in steps"
+    # and it's the tips and the yarn that do it, not just the cloth going up and down: the same height, at each part of a stitch
+    row, done = k.place(k.UP + each * 1.05)
+    x = k.cols * k.SW - math.floor(done) * k.SW - k.SW / 2
+    poses = []
+    for q in (0.05, 0.27, 0.45, 0.62, 0.85):
+        g = K.blank()
+        k._tips(g, K.blank(), x, 200, 20, q, row, 1.0, 0, True)
+        poses.append(g.crop((round(x) - 40, 120, round(x) + 40, 220)))
+    moved = [sum(1 for v in ImageChops.difference(a, b).convert("L").getdata() if v > 25) for a, b in zip(poses, poses[1:])]
+    assert min(moved) > 40, f"the needle or the yarn isn't doing anything: {moved}"
+    real, told = k._tips, []
+    k._tips = lambda *a: told.append(a[5])
+    for q in (0.05, 0.45, 0.85):
+        k.frame(k.UP + each * (1 + q), 12)
+    k._tips = real
+    assert all(abs(a - b) < 0.02 for a, b in zip(told, (0.05, 0.45, 0.85))), told
+    # under the stitches waiting on the left there's a round less of cloth than on the right: not the stitch they're waiting to become
+    put_, got = T.put, []
+    T.put = lambda base, im, x_, y_, *a: (got.append((im.size, round(x_), round(y_))), put_(base, im, x_, y_, *a))[1]
+    k.frame(t, 12)
+    T.put = put_
+    cloth = [(at_, y_) for (w_, h_), at_, y_ in got if h_ > 150 and w_ < K.W]
+    assert len(cloth) == 2 and cloth[0][0] == 0 and cloth[0][1] - cloth[1][1] == k.SH, f"both sides are as far along: {cloth}"
+    # binding off leaves its chain behind it as it goes, and all the way along at the end
+    for when, want in ((k.DONE + 0.7, lambda x_: 0 < x_ < K.W), (k.OFF + 1, lambda x_: x_ == 0), (k.DONE - 0.5, None)):
+        got.clear()
+        T.put = lambda base, im, x_, y_, *a: (got.append((im.height, round(x_), round(y_))), put_(base, im, x_, y_, *a))[1]
+        k.frame(when, 12)
+        T.put = put_
+        edges = [(x_, y_) for h_, x_, y_ in got if h_ == k.chain.height]
+        assert (len(edges) == 1 and want(edges[0][0]) and edges[0][1] == K.G - k.hh + 3) if want else not edges, f"the bound-off edge, at {when}: {edges}"
+    after = k.frame(k.OFF + 1, 12)
+    for x in (10, 640, 1260):   # bound off all the way along: nothing but fabric under the chain
+        c = after.crop((x, 0, x + 14, K.G)).getchannel("A").point([0] * 235 + [255] * 21).getbbox()
+        assert abs(c[1] - (K.G - k.hh + 10 - 7)) < 10, f"there's still a stitch, or a needle, up there: {c}"
+    short = T.Knit({"title": "Elf", "label": "", "t": DEC})
+    assert short.frame(5, 10).getbbox() and all(len(set(r)) <= 2 for r in short.grid)
+    print("how it's knitted: OK")
 
 
 def check_scenes():

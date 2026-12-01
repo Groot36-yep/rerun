@@ -223,7 +223,9 @@ def review(cat, conf: dict | None = None) -> list[dict]:
                 add(e, show, *xmasjudge.judge(e.get("title"), e.get("summary"), e.get("date", ""), show=about,
                                               genres=show.get("genres"), words=words))
     for m in cat.movies.values():
-        if m["id"] in known:
+        if NOT_COZY.search(m.get("title") or ""):
+            add(m, None, "maybe", "it's a slasher")
+        elif m["id"] in known:
             add(m, None, "yes", "on Rerun's list of Christmas titles")
         elif any(festive.search(c) for c in m.get("collections", [])):
             add(m, None, "yes", "in your Christmas collection")
@@ -234,6 +236,10 @@ def review(cat, conf: dict | None = None) -> list[dict]:
                 v, why = "yes", "Plex says it's a Holiday movie"
             add(m, None, v, why)
     return out
+
+
+# Set at Christmas, and nothing anybody wants to come across on a Christmas channel. (You can still say it's Christmas.)
+NOT_COZY = re.compile(r"^(terrifier|silent night,? deadly night)\b", re.I)
 
 
 def friendly_date(md: str) -> str:

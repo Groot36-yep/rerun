@@ -153,6 +153,21 @@ def check_review():
     print("your library: OK")
 
 
+def check_slashers():
+    """Set at Christmas, but not for the Christmas Channel, unless you say so; whatever collection or list they're in."""
+    movies = {t: {'id': t, 'title': t, 'genres': ['Horror', 'Holiday'], 'collections': ['Christmas'], 'summary': 'A clown at Christmas.', 'dur': 5400}
+              for t in ('Terrifier 3', 'Terrifier', 'Silent Night, Deadly Night', 'Silent Night', 'The Terrifiers', 'Gremlins')}
+    cat = Catalog({'shows': {}, 'episodes': {}, 'movies': movies, 'filler': {}, 'music_videos': {}, 'networks': {}})
+    on = {r['title'] for r in seasons.review(cat, {}) if r['in']}
+    assert on == {'Silent Night', 'The Terrifiers', 'Gremlins'}, on
+    seasons.xmas_says['yes'].add('Terrifier 3')
+    try:
+        assert 'Terrifier 3' in {r['title'] for r in seasons.review(cat, {}) if r['in']}, 'it can still be put back'
+    finally:
+        seasons.xmas_says['yes'].discard('Terrifier 3')
+    print('slashers: OK')
+
+
 def check_find():
     assert xmas.find_key(catalog(movie("x", "The Cat in the Hat", 0, 82)), "seuss_cat") is None, \
         "a movie with no year isn't the half-hour special"
@@ -502,6 +517,7 @@ def check_speed():
 async def main():
     check_judge()
     check_review()
+    check_slashers()
     check_find()
     await check_replan()
     await check_shelf()

@@ -368,9 +368,18 @@ def _stitch(colour: tuple, w: int, h: int, seed: int) -> Image.Image:
 
 
 class Knit(Style):
+    """A sweater, in the round, on a circular needle, as it's really done. The stitches waiting are on the left tip, the ones
+    that have been worked on the right; the right tip goes into the next one, the yarn goes round it, it's drawn through, and the
+    old stitch is let off. Every round's knitted right to left, in two yarns where there are two colors. It begins at a knitter's
+    own pace, then goes by in a blur; and it's bound off, because nobody takes the needle out of live stitches."""
     name, label = "knit", "A sweater being knitted"
-    IN, OUT, HOLD, MID = 3.4, 1.3, 15, 0.55
-    SW, SH = 8, 6
+    IN, OUT, HOLD, MID = 7.2, 1.2, 15, 0.75
+    SW, SH = 9, 7
+    UP = 0.75                           # it's brought up into the picture by now
+    SLOW, SLOW_END = 4, 2.6            # this many stitches at a knitter's own pace, until then
+    DONE, OFF = 5.35, 6.5                # the last round's finished; it's all bound off
+    ROUNDS = 4                          # how many rounds are knitted while we watch
+    TIP = 152                           # the stiff part of the needle, before the cable
 
     def __init__(self, job: dict):
         super().__init__(job)
@@ -378,9 +387,9 @@ class Knit(Style):
         self.ground, self.band, self.white, self.gold = [((140, 32, 34), (38, 74, 54), (238, 230, 212), (214, 166, 74)),
                                                          ((36, 70, 56), (140, 34, 34), (240, 232, 214), (220, 176, 92)),
                                                          ((44, 56, 88), (150, 40, 36), (238, 232, 218), (216, 172, 92))][pick]
-        cols = math.ceil(W / self.SW) + 2
+        cols = math.ceil(W / self.SW) + 1
         title, by = _plain(job["title"]).strip() or "CHRISTMAS", _plain(job["label"]).strip()
-        room = cols - 14
+        room = cols - 10
         big = 2 if _wide(title) * 2 + 4 <= room else 1
         lines = [title]
         if big == 1 and _wide(title) > room:
@@ -390,16 +399,15 @@ class Knit(Style):
             lines = [x if _wide(x) <= room else self._cut(x, room) for x in lines if x]
         by = by if _wide(by) <= room else self._cut(by, room)
         R = 7 * big
-        rows = 12 + (R + 2) * len(lines) + 1 + 7 + 4
+        rows = 13 + (R + 2) * len(lines) + 1 + 7 + 4
         grid = [[0] * cols for _ in range(rows)]        # 0 ground, 1 band, 2 white, 3 gold
-        y = 3
-        self._border(grid, 0, cols)
-        y = 11
+        self._border(grid, 1, cols)
+        y = 12
         for x in lines:
             self._write(grid, x, (cols - _wide(x) * big) // 2, y, 2, big)
             y += R + 2
         self._write(grid, by, (cols - _wide(by)) // 2, y + 1, 3, 1)
-        self.rows, self.cols = rows, cols
+        self.rows, self.cols, self.grid = rows, cols, grid
         self._art(grid)
 
     @staticmethod
@@ -434,87 +442,289 @@ class Knit(Style):
             for j, row in enumerate(art):
                 for i, bit in enumerate(row):
                     if bit == "1":
-                        grid[top + 2 + j][x + i] = 2 if art is flake else 1
+                        grid[top + 2 + j][x + i] = 2      # (no more than two colors in a round: nobody carries three)
 
     def _art(self, grid):
         sw, sh = self.SW, self.SH
-        col = [self.ground, self.band, self.white, self.gold]
-        self.strips = []
+        self.colours = col = [self.ground, self.band, self.white, self.gold]
         w = self.cols * sw
         r = random.Random(3)
-        for row in grid:        # a row of knitting at a time, so it can be knitted
+        strips = []
+        for row in grid:
             st = blank(w, round(sh * 1.6))
             for x, v in enumerate(row):
-                s = _stitch(col[v], sw, sh, r.randrange(4))
-                st.alpha_composite(s, (x * sw, 0))
-            self.strips.append(st)
+                st.alpha_composite(_stitch(col[v], sw, sh, r.randrange(4)), (x * sw, 0))
+            strips.append(st)
         self.hh = self.rows * sh + round(sh * 0.6)
         whole = blank(w, self.hh + 10)
-        back = Image.new("RGBA", (w, self.hh - 4), (*[round(c * 0.36) for c in self.ground], 255))
-        whole.alpha_composite(back, (0, 3))
+        whole.alpha_composite(Image.new("RGBA", (w, self.hh - 4), (*[round(c * 0.36) for c in self.ground], 255)), (0, 3))
         for j in range(self.rows - 1, -1, -1):
-            whole.alpha_composite(self.strips[j], (0, j * sh))
-        # wool isn't flat, or one color
-        a = whole.getchannel("A")
-        rgb = whole.convert("RGB")
-        rgb.paste((20, 8, 8), (0, 0), pt(noise(w, whole.height, 5, 120), lambda v: max(0, v - 110) * 0.30))
-        rgb.paste((255, 236, 206), (0, 0), pt(noise(w, whole.height, 6, 150), lambda v: max(0, v - 140) * 0.20))
-        fuzz = noise(w, whole.height, 9, 1.6)
-        rgb.paste((255, 244, 226), (0, 0), pt(fuzz, lambda v: max(0, v - 178) * 0.34))
-        whole = rgb.convert("RGBA")
-        whole.putalpha(a)
-        self.whole = whole
+            whole.alpha_composite(strips[j], (0, j * sh))
+        self.whole = self._wool(whole)
+        # the live stitches: a loop for each, its front leg over the needle
+        self.loops = [self._loops([col[v] for v in row]) for row in grid[:self.ROUNDS + 2]]
+        self.chain = self._wool(self._bound([col[1]] * self.cols))
 
+    @staticmethod
+    def _wool(im: Image.Image) -> Image.Image:
+        """Wool isn't flat, or one color, and it has a little fuzz on it."""
+        a = im.getchannel("A")
+        rgb = im.convert("RGB")
+        rgb.paste((20, 8, 8), (0, 0), pt(noise(im.width, im.height, 5, 120), lambda v: max(0, v - 110) * 0.30))
+        rgb.paste((255, 236, 206), (0, 0), pt(noise(im.width, im.height, 6, 150), lambda v: max(0, v - 140) * 0.20))
+        rgb.paste((255, 244, 226), (0, 0), pt(noise(im.width, im.height, 9, 1.6), lambda v: max(0, v - 178) * 0.34))
+        o = rgb.convert("RGBA")
+        o.putalpha(a)
+        return o
+
+    LOOP = 19     # how tall the picture of a row of loops is; the needle goes through it 8 down
+
+    def _loops(self, colours: list) -> Image.Image:
+        """A row of live stitches. Facing us, each one's right leg is in front of the needle and leans a little."""
+        k, sw, h = 4, self.SW, self.LOOP
+        im = Image.new("RGBA", (self.cols * sw * k, h * k), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        for x, c in enumerate(colours):
+            cx = (x + 0.5) * sw
+            legs = [(cx - 1.4, h - 1), (cx + 0.4, 12), (cx + 2.2, 7), (cx + 1.8, 3.2), (cx - 0.6, 2.0)]
+            for wide, shade in ((5.6, 0.40), (4.4, 0.86), (1.7, 1.18)):
+                q = tuple(min(255, round(v * shade + (10 if shade > 1 else 0))) for v in c)
+                off = -0.6 if shade > 1 else 0
+                d.line([((px + off) * k, py * k) for px, py in legs], fill=(*q, 255), width=round(wide * k), joint="curve")
+                for px, py in (legs[0], legs[-1]):
+                    d.ellipse(((px + off - wide / 2) * k, (py - wide / 2) * k, (px + off + wide / 2) * k, (py + wide / 2) * k), fill=(*q, 255))
+            for t in range(4):      # the twist of the yarn
+                py = 4.5 + t * 3.4
+                d.line(((cx - 0.6) * k, (py + 1.3) * k, (cx + 3.0) * k, (py - 1.0) * k), fill=(*[round(v * 0.62) for v in c], 200), width=round(0.7 * k))
+        return im.resize((self.cols * sw, h), Image.LANCZOS)
+
+    def _bound(self, colours: list) -> Image.Image:
+        """The bound-off edge: a chain of stitches lying on their sides, each through the last."""
+        k, sw, h = 4, self.SW, 11
+        im = Image.new("RGBA", ((self.cols + 1) * sw * k, h * k), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        for x in range(self.cols - 1, -1, -1):
+            c, x0 = colours[x], x * sw
+            for sd in (-1, 1):
+                a, b = (x0 + 0.6, 5.5 + sd * 0.8), (x0 + sw + 1.8, 5.5 + sd * 3.0)
+                for wide, shade in ((4.8, 0.42), (3.7, 0.92), (1.3, 1.18)):
+                    q = tuple(min(255, round(v * shade + (8 if shade > 1 else 0))) for v in c)
+                    d.line((a[0] * k, (a[1] - (0.5 if shade > 1 else 0)) * k, b[0] * k, (b[1] - (0.5 if shade > 1 else 0)) * k), fill=(*q, 255), width=round(wide * k))
+                    for px, py in (a, b):
+                        d.ellipse(((px - wide / 2) * k, (py - wide / 2) * k, (px + wide / 2) * k, (py + wide / 2) * k), fill=(*q, 255))
+        return im.resize(((self.cols + 1) * sw, h), Image.LANCZOS)
+
+    # ---- how far it's got ------------------------------------------------------------------------
+    def worked(self, t: float) -> float:
+        """How many stitches have been knitted, counted from where we came in: partway along a round."""
+        total = self.ROUNDS * (self.cols + self.BACK) - self.BEGUN
+        if t <= self.UP:
+            return 0.0
+        pace = self.SLOW / (self.SLOW_END - self.UP)
+        if t <= self.SLOW_END:
+            return pace * (t - self.UP)
+        # it leaves at the pace it was going, gathers speed, and eases off at the end of the last round
+        over = self.DONE - self.SLOW_END
+        k = min(1.0, (t - self.SLOW_END) / over)
+        gentle = pace * over
+        return self.SLOW + gentle * k + (total - self.SLOW - gentle) * ss(k)
+
+    BACK = 40       # the part of each round that's round the back, where we can't see it
+    BEGUN = 92
+
+    def place(self, t: float) -> tuple[int, float]:
+        """(which round's being worked, how many of its stitches are done). Round 0's the last one knitted; -1's the bind-off.
+        Fewer than none, or more than there are: it's round the back."""
+        per, half = self.cols + self.BACK, self.BACK / 2
+        if t >= self.DONE:
+            return -1, ss((t - self.DONE) / (self.OFF - self.DONE)) * per - half
+        n = self.worked(t) + self.BEGUN
+        r = min(int(n // per), self.ROUNDS - 1)
+        return self.ROUNDS - 1 - r, n - r * per - half
+
+    # ---- drawing it ------------------------------------------------------------------------------
     def frame(self, t: float, length: float) -> Image.Image:
         g = blank()
         if t <= 0:
             return g
         end = length - self.OUT
-        sh = self.SH
+        away = into((t - end) / 0.85, 2)
+        sw, sh = self.SW, self.SH
+        rise = (self.hh + 60) * (1 - out(t / self.UP, 2.6)) + (self.hh + 70) * away
         top = G - self.hh + 10
-        # knitted from the bottom up: each row quicker than the eye, but a row at a time, one way and then back
-        done = ss(t / 2.6) * (self.rows + 1.0) if t < 2.6 else self.rows + 1.0
-        whole_rows = int(done)
-        part = done - whole_rows
-        y_cut = max(0, self.rows - whole_rows) * sh
-        away = into((t - end) / 0.8, 2)
-        breathe = 1.2 * math.sin(1.1 * t)
-        layer = blank()
-        if whole_rows > 0:
-            vis = self.whole.crop((0, y_cut, W, self.whole.height))
-            put(layer, vis, 0, top + y_cut)
-        if 0 < self.rows - whole_rows <= self.rows and part > 0.02:
-            j = self.rows - whole_rows - 1
-            if j >= 0:
-                row = self.whole.crop((0, j * sh, W, j * sh + round(sh * 1.6)))
-                n = round(W * part)
-                row = row.crop((0, 0, n, row.height)) if whole_rows % 2 == 0 else row.crop((W - n, 0, W, row.height))
-                put(layer, row, 0 if whole_rows % 2 == 0 else W - n, top + j * sh)
-        sh_, p = shadow(layer, 12, 0.55, 0, -3, 30)
-        put(g, sh_, -p, -p + breathe * 0 + (self.hh + 40) * away)
-        if t < 2.6:      # the needles
-            y = top + y_cut + 2
-            k = min(1.0, t / 0.2) * (1 - ss((t - 2.35) / 0.25))
-            bob = 5 * math.sin(t * 21)
-            x = W * (part if whole_rows % 2 == 0 else 1 - part)
-            for s, (dx, ln, tilt) in enumerate(((-236, 470, -13), (236, 470, 13))):
-                nd = self._needle(ln)
-                nd = nd.transpose(Image.FLIP_LEFT_RIGHT) if s else nd
-                nd = turned(nd, -tilt + (bob * 0.35 if s else -bob * 0.35))
-                put(g, nd, x + dx * 0.97 - nd.width / 2, y + 44 - nd.height / 2 + (bob if s else -bob), k)
+        row, done = self.place(t)
+        n = math.floor(done)
+        part = done - n
+        wx = self.cols * sw - n * sw - sw * 0.5             # the next stitch to be worked
+        slow = t < self.SLOW_END
+        live = t < self.OFF                                # it's on the needle
+        y = top + (row + 1) * sh                            # the top of what the left tip's stitches hang from
+        # the fabric: what's right of the tips is a round further on
+        fab = blank()
+        split = round(wx + sw * 0.5)
+        hi, lo = max(0, row + 1), max(0, row + 2)
+        if not live:
+            fab.alpha_composite(self.whole.crop((0, 0, W, min(self.whole.height, G - top))), (0, top))
+        else:
+            for x0, x1, first in ((0, min(W, max(0, split)), lo), (min(W, max(0, split)), W, hi)):
+                if x1 > x0 and first < self.rows:
+                    piece = self.whole.crop((x0, first * sh, x1, self.whole.height))
+                    put(fab, piece, x0, top + first * sh)
+        loops = blank()
+        if live:
+            if row >= 0:
+                put(loops, self._part(self.loops[row], split, W), max(split, 0), y - sh - 9)
+            if split > 0 and row + 1 < len(self.loops):
+                put(loops, self._part(self.loops[row + 1], 0, split), 0, y - 9)
+        if row < 0:
+            x = 0 if not live else max(0, split)
+            if x < W:
+                put(fab, self.chain.crop((x, 0, W, self.chain.height)), x, top - 7)
+        # held up where it's being worked
+        lift = (21 if live else 0) * (1 if t > 0.1 else t / 0.1)
+        ph = part if slow else 0.40      # (too quick to see: the hands are a blur, not a twitch)
+        dip = 1.4 * math.sin(2 * math.pi * part) if slow and live else 0.0
+        fab, loops = (self._tent(im, wx, y, lift + dip) for im in (fab, loops))
+        sheet, p = shadow(fab, 11, 0.5, 0, -2, 26)
+        o = blank()
+        put(o, sheet, -p, -p)
+        if t < self.OFF + 0.6:
+            k = into((t - self.OFF) / 0.6, 2)
+            self._tips(o, loops, wx, y, lift + dip, ph, row, t, k, slow)
+        else:
+            o.alpha_composite(loops)
+        put(g, o, 0, rise)
         return g
 
     @staticmethod
-    @lru_cache(maxsize=4)
-    def _needle(n: int) -> Image.Image:
-        im = blank(n + 40, 44)
-        d = ImageDraw.Draw(im)
-        for i, c in enumerate([(150, 104, 60), (188, 140, 88), (214, 172, 116), (196, 148, 94), (150, 106, 62), (112, 76, 42)]):
-            d.line((30, 17 + i * 1.7, n + 8, 17 + i * 1.7), fill=(*c, 255), width=2)
-        d.polygon([(n + 6, 16), (n + 34, 21.5), (n + 6, 28)], fill=(188, 140, 88, 255))
-        d.ellipse((10, 8, 36, 36), fill=(140, 34, 34, 255))
-        d.ellipse((15, 12, 25, 21), fill=(190, 84, 74, 255))
-        return shadow(im, 5, 0.5, 2, 6, 16)[0]
+    def _part(im: Image.Image, x0: int, x1: int) -> Image.Image:
+        x0, x1 = max(0, x0), min(im.width, max(0, x1))
+        return im.crop((x0, 0, max(x0 + 1, x1), im.height)) if x1 > x0 else blank(1, 1)
+
+    REACH = 172
+
+    def _rise_at(self, x: float, wx: float, lift: float) -> float:
+        """How much higher it's held at x than where it hangs."""
+        return lift * max(0.0, 1 - abs(x - wx) / self.REACH) ** 1.25
+
+    def _tent(self, im: Image.Image, wx: float, y: float, lift: float) -> Image.Image:
+        x0, x1 = max(0, round((wx - self.REACH) / 10) * 10), min(W, round((wx + self.REACH) / 10) * 10)
+        if lift < 0.3 or x1 - x0 < 10:
+            return im
+        a, b = max(0, round(y) - 44), min(G, round(y) + 120)
+        if b - a < 30:
+            return im
+        cut_ = im.crop((x0, a, x1, b))
+        mesh = []
+        for l in range(0, x1 - x0, 10):
+            r = min(l + 10, x1 - x0)
+            u, v = self._rise_at(x0 + l, wx, lift), self._rise_at(x0 + r, wx, lift)
+            mesh.append(((l, 0, r, b - a), (l, u, l, b - a, r, b - a, r, v)))
+        o = im.copy()
+        o.paste(cut_.transform(cut_.size, Image.MESH, mesh, Image.BICUBIC), (x0, a))
+        return o
+
+    def _tips(self, o: Image.Image, loops: Image.Image, wx: float, y: float, lift: float, ph: float, row: int, t: float, gone: float, slow: bool):
+        """The needle's two tips and its cable, the yarn, and the live stitches over them."""
+        sh, T = self.SH, self.TIP
+        yl, yr = y - 1, y - 1 - (sh if row >= 0 else 0)
+        seg = lambda x: ss(x)   # noqa: E731
+        # in, round, through, off: what each part of a stitch does
+        inn, rnd, thru, offs = seg(ph / 0.28), seg((ph - 0.26) / 0.30), seg((ph - 0.54) / 0.24), seg((ph - 0.78) / 0.22)
+        poke = 12 * inn - 12 * thru                     # the right tip, in through the stitch and back out with the new one
+        if gone > 0:
+            poke = 0.0
+        slope = lift * 1.25 / self.REACH
+        tl, tr = 33 - 7 * math.sin(math.pi * offs), 17 + poke     # they cross, the left one a little in front
+        up = -90 * gone
+        left = [(wx + tl, yl - lift - slope * tl * 1.9 - 6), (wx - T, yl - self._rise_at(wx - T, wx, lift))]
+        right = [(wx - tr, yr - lift - slope * tr * 2.0 - 4), (wx + T, yr - self._rise_at(wx + T, wx, lift))]
+        left = [(x - 500 * gone, v + up * 0.4) for x, v in left]
+        right = [(x + 420 * gone, v + up) for x, v in right]
+        k = 2
+        lay = blank(W * k, G * k)
+        d = ImageDraw.Draw(lay)
+        sc = lambda pts: [(a * k, b * k) for a, b in pts]   # noqa: E731
+        # the cable: thin, and the stitches are strung along it
+        if gone < 0.02:
+            for tip, x1, yy in ((left, -30, yl), (right, W + 30, yr)):
+                d.line(sc([tip[1], (x1, yy)]), fill=(120, 34, 40, 255), width=4 * k)
+                d.line(sc([(tip[1][0], tip[1][1] - 1), (x1, yy - 1)]), fill=(196, 90, 92, 255), width=k)
+        # the yarns: one for each color in the round, from behind the work, held off to the right
+        at = self.grid[row][max(0, min(self.cols - 1, int(wx / self.SW)))] if row >= 0 else 1
+        used = [at] + [v for v in sorted(set(self.grid[row])) if v != at] if row >= 0 else [1]      # the one it's knitting with first
+        ring = 8 * rnd * (1 - offs)
+        for i, v in enumerate(used[:2]):
+            c = self.colours[v]
+            # the one in use goes to the tip, and round it; the other's carried along behind, from the last stitch it made
+            sx, sy = (wx + 5 - ring * math.cos(6.283 * rnd), yr - lift - 5 - ring * abs(math.sin(3.1416 * rnd))) if i == 0 else (wx + 22, yr - lift * 0.86 + 1)
+            ex, ey = W + 40, yr - 62 - 26 * i + 5 * math.sin(t * 3.1 + i)
+            if gone > 0:
+                break
+            pts = []
+            for q in range(19):
+                f = q / 18
+                pts.append((sx + (ex - sx) * f, sy + (ey - sy) * (1 - (1 - f) ** 1.9) + (22 + 10 * i) * math.sin(math.pi * f) * (0.5 if i else 1)))
+            for wide, shade in ((6.6, 0.42), (5.0, 0.92), (1.6, 1.2)):
+                d.line(sc([(a, b - (1 if shade > 1 else 0)) for a, b in pts]), fill=(*[min(255, round(z * shade)) for z in c], 255), width=round(wide * k), joint="curve")
+            for (xa, ya), (xb, yb) in zip(pts, pts[1:]):        # twisted
+                m = max(1, int(math.hypot(xb - xa, yb - ya) / 6))
+                for e in range(m):
+                    cx, cy = xa + (xb - xa) * e / m, ya + (yb - ya) * e / m
+                    d.line(sc([(cx - 2, cy + 2), (cx + 2, cy - 2)]), fill=(*[round(z * 0.60) for z in c], 190), width=k)
+        # the right tip goes behind the left one while it's in the stitch
+        behind = 0.12 < ph < 0.66 and gone == 0
+        for tip in ((right, left) if behind else (left, right)):
+            self._wood(d, tip[0], tip[1], k)
+        o.alpha_composite(lay.resize((W, G), Image.LANCZOS))
+        o.alpha_composite(loops)
+        if row >= 0 and gone == 0 and slow:
+            # the stitch being made: the yarn round the right tip, then drawn through and lengthening onto it
+            c = self.colours[self.grid[row][max(0, min(self.cols - 1, int(wx / self.SW)))]]
+            big = blank(44 * 4, 44 * 4)
+            e = ImageDraw.Draw(big)
+            if rnd > 0.05:
+                # up behind the tip, over it, and down the front: what's in front of the tip is all we see of it
+                f = min(1.0, rnd)
+                path = [(26, 13), (23.5, 10.5), (21, 13), (19.5, 18), (19.5, 23), (21, 23 + 7 * thru)]
+                n_ = max(2, round(1 + f * (len(path) - 1)))
+                for wide, shade in ((5.8, 0.42), (4.5, 0.92), (1.6, 1.2)):
+                    q = tuple(min(255, round(z * shade)) for z in c)
+                    e.line([(a * 4, b * 4) for a, b in path[:n_]], fill=(*q, 255), width=round(wide * 4), joint="curve")
+                    for a, b in (path[0], path[n_ - 1]):
+                        e.ellipse(((a - wide / 2) * 4, (b - wide / 2) * 4, (a + wide / 2) * 4, (b + wide / 2) * 4), fill=(*q, 255))
+                im = big.resize((44, 44), Image.LANCZOS)
+                put(o, im, wx - 24 + 2.5 * thru + 1.5 * offs, right[0][1] + 5 - 18 + 3 * thru, 1.0 if rnd > 0.2 else rnd * 5)
+        if row < 0 and gone == 0:      # binding off: one stitch is on the right tip, and the last is being passed over it
+            c = self.colours[1]
+            im = blank(60 * 4, 40 * 4)
+            e = ImageDraw.Draw(im)
+            hop = -7 * math.sin(math.pi * ph)
+            for x, lift_ in ((20, 0), (32, hop)):
+                for wide, shade in ((5.6, 0.42), (4.2, 0.92), (1.5, 1.2)):
+                    q = tuple(min(255, round(z * shade)) for z in c)
+                    e.line([((x - 2) * 4, 30 * 4), (x * 4, (18 + lift_) * 4), ((x + 2.4) * 4, (12 + lift_) * 4), (x * 4, (9 + lift_) * 4)], fill=(*q, 255), width=round(wide * 4), joint="curve")
+            put(o, im.resize((60, 40), Image.LANCZOS), wx - 4, yr - lift - 17)
+
+    @staticmethod
+    def _wood(d: ImageDraw.ImageDraw, point: tuple, tail: tuple, k: int):
+        """One tip: birch, tapered to a point, with the metal join where the cable goes in."""
+        (x0, y0), (x1, y1) = point, tail
+        n = math.hypot(x1 - x0, y1 - y0) or 1
+        ux, uy = (x1 - x0) / n, (y1 - y0) / n
+        nx, ny = -uy, ux
+        if ny < 0:
+            nx, ny = -nx, -ny
+        at = lambda f, s: ((x0 + ux * f + nx * s) * k, (y0 + uy * f + ny * s) * k)     # noqa: E731
+        hw = 4.6
+        body = [at(0, 0), at(7, -1.7), at(26, -hw), at(n - 14, -hw), at(n - 14, hw), at(26, hw), at(7, 1.7)]
+        d.polygon([(a + 2 * k * 0.6, b + 3 * k) for a, b in body], fill=(10, 6, 4, 70))
+        d.polygon(body, fill=(120, 80, 46, 255))
+        for s, c, w in ((1.6, (156, 108, 64), 4.4), (0.2, (198, 150, 98), 3.8), (-1.4, (222, 180, 128), 2.6), (-2.7, (238, 206, 160), 1.1)):
+            d.line([at(20, s), at(n - 15, s)], fill=(*c, 255), width=round(w * k))
+            d.line([at(4, s * 0.25), at(21, s)], fill=(*c, 255), width=max(1, round(w * 0.6 * k)))
+        d.polygon([at(n - 15, -hw), at(n - 3, -hw * 0.7), at(n - 3, hw * 0.7), at(n - 15, hw)], fill=(150, 150, 154, 255))
+        d.line([at(n - 14, -1.8), at(n - 4, -1.4)], fill=(224, 224, 228, 255), width=round(1.6 * k))
 
 
 # ------------------------------------------------------------------------------------------------ the mixtape

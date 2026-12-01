@@ -30,7 +30,7 @@ from .xmastunes import TUNES
 log = logging.getLogger("rerun.xmaslook")
 
 V = 4
-TV = 1              # goes up when the music channel's looks (xmastunes.py) are drawn differently
+TV = 2              # goes up when the music channel's looks (xmastunes.py) are drawn differently
 LEN = 11.0          # seconds, start to finish
 FOLDER = images.BUG_DIR / "anim" / f"xmas{V}"
 KEEP = 250          # clips kept on disk (a few megabytes each); the ones not used for longest go first
