@@ -1166,6 +1166,80 @@ async function viewLineup(key) {
 
 // ================================================================ Christmas: the 2000s channel
 
+function xmasLooks() {
+  const box = h("div", { class: "xlooks" });
+  let shown = "", forShow = "";
+  const load = async () => {
+    let r, ph, cu;
+    try { [r, ph, cu] = await Promise.all([api("GET", "/api/christmas/looks"), api("GET", "/api/christmas/photos"), api("GET", "/api/christmas/cutouts")]); } catch (x) { fill(box, h("p", { class: "error" }, x.message)); return; }
+    const add = async (files) => {
+      for (const f of files) {
+        try {
+          const res = await fetch(`/api/christmas/photos?name=${encodeURIComponent(f.name)}`, { method: "POST", body: f, headers: { "X-Rerun": "1" } });
+          const j = await res.json();
+          if (!res.ok) throw new Error(j.detail || "Couldn't add it");
+          shown = j.file;
+        } catch (x) { toast(`${f.name}: ${x.message}`, true); }
+      }
+      load();
+    };
+    const input = h("input", { type: "file", accept: "image/*", multiple: true, hidden: true, onchange: (e) => add(e.target.files) });
+    const drop = h("div", { class: "xphoto-drop" },
+      h("h3", null, "Photos of lights"),
+      h("p", { class: "hint" }, ph.photos.length
+        ? "Used behind the wrapping paper and in the photo look, a different one from show to show. Press one to see it."
+        : "Add photos of Christmas lights: your own, close up in a dark room, work best. Until then there are lights out of focus. They stay on this server."),
+      h("div", { class: "xphoto-row" }, ph.photos.map((p) => h("figure", null,
+        h("img", { src: `/api/christmas/photos/${encodeURIComponent(p.name)}?v=${p.v}`, alt: p.name, role: "button", tabindex: 0, class: p.name === shown ? "on" : "", onclick: () => { shown = p.name; load(); } }),
+        h("button", { class: "btn small quiet", onclick: async () => {
+          try { await api("DELETE", `/api/christmas/photos/${encodeURIComponent(p.name)}`); shown = ""; load(); } catch (x) { toast(x.message, true); }
+        } }, "Remove")))),
+      h("div", { class: "row" }, h("button", { class: "btn small", onclick: () => input.click() }, ph.photos.length ? "Add more photos" : "Add photos"), input));
+    drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("drop-on"); });
+    drop.addEventListener("dragleave", () => drop.classList.remove("drop-on"));
+    drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("drop-on"); add(e.dataTransfer.files); });
+    const addCuts = async (files) => {
+      for (const f of files) {
+        try {
+          const res = await fetch(`/api/christmas/cutouts?name=${encodeURIComponent(f.name)}&show=${encodeURIComponent(forShow)}`, { method: "POST", body: f, headers: { "X-Rerun": "1" } });
+          const j = await res.json();
+          if (!res.ok) throw new Error(j.detail || "Couldn't add it");
+          toast(`Added for ${j.show}`);
+        } catch (x) { toast(`${f.name}: ${x.message}`, true); }
+      }
+      load();
+    };
+    const cutInput = h("input", { type: "file", accept: "image/png,image/webp", multiple: true, hidden: true, onchange: (e) => addCuts(e.target.files) });
+    const cuts = h("div", { class: "xphoto-drop" },
+      h("h3", null, "Christmas cut-outs"),
+      h("p", { class: "hint" }, "Characters from a show or movie, dressed for Christmas. This channel uses them instead of its everyday ones; no other channel does."),
+      h("div", { class: "xphoto-row" }, cu.cutouts.map((c) => h("figure", null,
+        h("img", { class: "xcut", src: `/api/characters/img/${encodeURIComponent(c.file)}`, alt: `${c.show}, for Christmas` }),
+        h("small", { class: "muted" }, c.show),
+        h("button", { class: "btn small quiet", onclick: async () => {
+          try { await api("DELETE", `/api/christmas/cutouts/${encodeURIComponent(c.file)}`); load(); } catch (x) { toast(x.message, true); }
+        } }, "Remove")))),
+      h("div", { class: "row" },
+        select([["", "Go by the file's name"], ...cu.shows.map((t) => [t, t])], forShow, (v) => { forShow = v; }, { class: "inline", "aria-label": "Which show or movie" }),
+        h("button", { class: "btn small", onclick: () => cutInput.click() }, "Add cut-outs"), cutInput));
+    cuts.addEventListener("dragover", (e) => { e.preventDefault(); cuts.classList.add("drop-on"); });
+    cuts.addEventListener("dragleave", () => cuts.classList.remove("drop-on"));
+    cuts.addEventListener("drop", (e) => { e.preventDefault(); cuts.classList.remove("drop-on"); addCuts(e.dataTransfer.files); });
+    fill(box,
+      h("h3", null, "How it says what's next"),
+      h("p", { class: "hint" }, "The ones that are on take turns, and they move on the air."),
+      h("div", { class: "xlook-grid" }, r.looks.map((l) => h("figure", { class: l.on ? "" : "off" },
+        h("img", { class: "xlook", src: `/api/christmas/looks/${l.key}.jpg?photo=${encodeURIComponent(shown)}&v=${Date.now()}`, alt: l.label }),
+        toggle(l.label, l.on, async (val) => {
+          try { await api("PUT", `/api/christmas/looks/${l.key}`, { on: val }); } catch (x) { toast(x.message, true); }
+          load();
+        })))),
+      drop, cuts);
+  };
+  load();
+  return box;
+}
+
 async function christmasPanel() {
   const box = h("section", { class: "panel xmas-panel" });
   const load = async () => {
@@ -1191,7 +1265,7 @@ async function christmasPanel() {
           try { await api("PUT", `/api/channels/${c.id}`, { xlook: val }); toast(val ? "Christmas look on" : "Back to each network's look"); }
           catch (x) { toast(x.message, true); }
         }))),
-      r.channels.some((c) => c.xlook) ? h("img", { class: "xlook", src: "/api/christmas/look.jpg", alt: "The Christmas Up next: a sign in the snow, the next title, and a snow globe counting the days" }) : null,
+      r.channels.some((c) => c.xlook) ? xmasLooks() : null,
       h("details", { class: "subpanel" },
         h("summary", null, `2000s Christmas essentials: you have ${r.have} of ${r.total}`),
         h("p", { class: "hint" }, "The movies, specials and episodes that were on every December in the 2000s. Rerun also counts these as Christmas titles even when the name doesn't say so (Elf, The Polar Express, Home Alone)."),

@@ -489,12 +489,14 @@ class ChannelStream:
                     continue  # this piece only has a sliver of it
                 try:
                     about = g["block"] or {}
-                    who = images.character_for(g["title"], int((about.get("s") or item.get("s") or 0) // 60)) \
+                    who = images.character_for(g["title"], int((about.get("s") or item.get("s") or 0) // 60), "Christmas") \
                         if g["kind"] != "teaser" else None
-                    art = await images.artwork(app, about["img"]) \
-                        if about.get("img") and not who and g["kind"] != "teaser" else None
-                    specs.append((xmaslook.spec(g["title"], g["label"], H, item["s"], ch.get("name") or "", who, art,
-                                                min(xmaslook.LEN, t1 - t0)), t0))
+                    nxt = next((x for x in p.items if x.get("k") == "c" and x["s"] >= about.get("s", 9e12) - 1), None) \
+                        if g["kind"] == "up_next" and about else None  # a snapshot's from the show itself
+                    src = app.local_path(nxt.get("f") or "") if nxt else None
+                    specs.append((xmaslook.spec(g["title"], g["label"], H, item["s"], who, min(xmaslook.LEN, t1 - t0),
+                                                before=block.get("title", ""), allowed=xmaslook.turns(app.cfg.data), src=src or "",
+                                                dur=float((app.catalog.items.get(nxt.get("m") or "") or {}).get("dur") or 0) if nxt else 0.0), t0))
                 except Exception as e:
                     log.info("No %s banner (%s)", g["kind"], e.__class__.__name__)
             ff, patience = self.mgr.ffmpeg.ffmpeg, getattr(self, "patience", XMAS_WAIT)
@@ -508,9 +510,9 @@ class ChannelStream:
                 try:
                     if cut_off or await xmaslook.wait(sp, ff, max(0.0, until - time.monotonic())):
                         anims.append(xmaslook.anim(sp, t0))
-                    else:
-                        banners.append({"file": await asyncio.to_thread(xmaslook.still_file, sp), "art": None, "t0": t0,
-                                        "t1": t0 + sp["len"], "motion": "rise", "place": "edge"})
+                    elif xmaslook.still_file(sp):
+                        banners.append({"file": xmaslook.still_file(sp), "art": None, "t0": t0, "t1": t0 + sp["len"],
+                                        "motion": "rise", "place": "edge"})
                 except Exception as e:
                     log.info("No Christmas banner (%s)", e.__class__.__name__)
             if banners:

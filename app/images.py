@@ -35,6 +35,9 @@ FONT_DIR = os.path.join(os.path.dirname(__file__), "fonts")
 FACES = {  # all SIL Open Font License, shipped with Rerun so every computer draws the same logos
     "sans": "Jost-Bold.ttf",                # geometric 1960s lettering
     "serif": "LibreCaslonText-Bold.ttf",    # printed TV Guide headline type
+    "clarendon": "Besley.ttf",              # a Clarendon, as on vintage Christmas light boxes (variable: see xmaskit)
+    "marker": "CoveredByYourGrace.ttf",     # a felt tip, in somebody's own hand
+    "pen": "ReenieBeanie.ttf",              # a ballpoint
     "fun": "Shrikhand-Regular.ttf",         # chunky retro display letters for kids' channels
 }
 FALLBACKS = ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "C:/Windows/Fonts/arialbd.ttf"]
@@ -1389,10 +1392,11 @@ def characters_for(title: str) -> list[str]:
     return out
 
 
-def character_for(title: str, pick=None) -> str | None:
+def character_for(title: str, pick=None, season: str = "") -> str | None:
     """One of a show's cut-outs: the first, or, with `pick` (a number that differs from one airing to the
-    next), each in turn, so the "Up next" isn't always the same character."""
-    found = characters_for(title)
+    next), each in turn, so the "Up next" isn't always the same character. With `season` ("Christmas"), one of
+    its Christmas ones ("SpongeBob SquarePants Christmas.png") if it has any; nothing else ever shows those."""
+    found = (characters_for(f"{title} {season}") if season else []) or characters_for(title)
     if not found:
         return None
     return found[0] if pick is None else found[int(pick) % len(found)]

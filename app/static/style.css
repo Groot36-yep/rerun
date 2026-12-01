@@ -499,6 +499,17 @@ th { font: 600 10.5px var(--caps); letter-spacing: .15em; text-transform: upperc
 .xmas-titles { list-style: none; margin: 6px 0 0; padding: 0; max-height: 460px; overflow: auto; }
 .xmas-titles li { display: flex; gap: 14px; align-items: center; justify-content: space-between; padding: 8px 6px 8px 0; border-bottom: 1px solid var(--rule); font-size: 14px; }
 .xlook { display: block; width: 100%; border-radius: 8px; margin: 14px 0 6px; }
+.xlooks { margin: 14px 0 6px; }
+.xlook-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; margin: 8px 0 20px; }
+.xlook-grid figure { margin: 0; }
+.xlook-grid .xlook { margin: 0 0 8px; min-height: 60px; background: #463c34; }
+.xlook-grid figure.off .xlook { opacity: 0.45; }
+.xphoto-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 6px 0 12px; }
+.xphoto-row figure { margin: 0; width: 150px; }
+.xphoto-row img { display: block; width: 150px; height: 92px; object-fit: cover; border-radius: 6px; cursor: pointer; }
+.xphoto-row img.xcut { object-fit: contain; height: 120px; cursor: default; background: #2c4a48; }
+.xphoto-row img.on { outline: 3px solid var(--rust); outline-offset: 2px; }
+.xphoto-drop.drop-on { outline: 2px dashed var(--rust); outline-offset: 8px; }
 .xear { display: block; font-size: 13px; color: var(--olive); }
 .xear.bad { color: var(--rust); }
 .xmas-titles .row { flex: none; margin: 0; }

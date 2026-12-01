@@ -976,20 +976,142 @@ async def twentyfive_check(year: int = 2008, app=Depends(signed_in)):
     return {**r, "text": xmascheck.as_text(r)}
 
 
-@router.get("/christmas/look.jpg")
-async def christmas_look(app=Depends(signed_in)):
-    """What "Up next" looks like on the Christmas channel, today."""
-    def draw() -> bytes:
+@router.get("/christmas/looks")
+async def christmas_looks(app=Depends(signed_in)):
+    """The Christmas channel's looks, and which of them take turns."""
+    from . import xmaslook, xmasstyles
+    on = xmaslook.turns(app.cfg.data)
+    return {"looks": [{"key": k, "label": s.label, "on": k in on} for k, s in xmasstyles.STYLES.items()]}
+
+
+@router.put("/christmas/looks/{key}")
+async def christmas_look_turn(key: str, body: dict, app=Depends(signed_in)):
+    from . import xmaslook, xmasstyles
+    if key not in xmasstyles.STYLES:
+        raise HTTPException(404, "No such look")
+    on = [k for k in xmasstyles.STYLES if (bool(body.get("on")) if k == key else k in xmaslook.turns(app.cfg.data))]
+    if not on:
+        raise HTTPException(400, "Leave at least one on")
+    app.cfg.data["xmas_styles"] = on
+    app.cfg.save()
+    return {"ok": True}
+
+
+@router.get("/christmas/looks/{key}.jpg")
+async def christmas_look(key: str, photo: str = "", app=Depends(signed_in)):
+    """One of the looks, as it is on the air today."""
+    from . import xmaslook, xmasstyles
+    if key not in xmasstyles.STYLES:
+        raise HTTPException(404)
+    sp = xmaslook.spec("How the Grinch Stole Christmas", "", 720, time.time(), style=key, photo=photo)
+    png = await xmaslook.make_still(sp, app.ffmpeg.ffmpeg)
+    if not png:
+        raise HTTPException(503, "It couldn't be drawn")
+
+    def lay() -> bytes:
         import io
         from PIL import Image
-        from . import xmaslook
-        name = next((c["name"] for c in app.cfg.data["channels"] if xmaslook.on(c)), "the Christmas Channel")
-        pic = xmaslook.still("How the Grinch Stole Christmas", 720, "", time.time(), name, None, None,
-                             Image.new("RGBA", (1280, 720), (54, 66, 88, 255))).convert("RGB").crop((0, 330, 1280, 720))
+        strip = Image.open(png).convert("RGBA")
+        pic = Image.new("RGBA", strip.size, (70, 60, 52, 255))
+        pic.alpha_composite(strip)
         buf = io.BytesIO()
-        pic.save(buf, "JPEG", quality=90)
+        pic.convert("RGB").crop((0, 40, strip.width, strip.height)).save(buf, "JPEG", quality=88)
         return buf.getvalue()
-    return Response(await asyncio.to_thread(draw), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    return Response(await asyncio.to_thread(lay), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/christmas/photos")
+async def christmas_photos(app=Depends(signed_in)):
+    """Your photographs of lights, for the Christmas channel's "Up next"."""
+    from . import xmaskit
+    return {"photos": [{"name": f.name, "v": int(f.stat().st_mtime)} for f in xmaskit.photos()]}
+
+
+@router.post("/christmas/photos")
+async def christmas_photo_add(request: Request, name: str = "", app=Depends(signed_in)):
+    from . import xmaskit
+    data = await request.body()
+    if len(data) > 25_000_000:
+        raise HTTPException(400, "That picture is too big (25 MB at most)")
+    if len(xmaskit.photos()) >= 40:
+        raise HTTPException(400, "That's 40 pictures. Remove one first.")
+    try:
+        return {"file": await asyncio.to_thread(xmaskit.add_photo, data, name)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.delete("/christmas/photos/{name}")
+async def christmas_photo_remove(name: str, app=Depends(signed_in)):
+    from . import xmaskit
+    try:
+        xmaskit.remove_photo(name)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    return {"ok": True}
+
+
+@router.get("/christmas/photos/{name}")
+async def christmas_photo(name: str, app=Depends(signed_in)):
+    from . import xmaskit
+    f = next((f for f in xmaskit.photos() if f.name == name), None)
+    if f is None:
+        raise HTTPException(404)
+
+    def small() -> bytes:
+        import io
+        from PIL import Image
+        im = Image.open(f).convert("RGB")
+        im.thumbnail((360, 360))
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=84)
+        return buf.getvalue()
+    return Response(await asyncio.to_thread(small), media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
+
+
+def _cutout_titles(app) -> list[str]:
+    """What a Christmas picture could be for: every show, and the movies a Christmas channel can have on."""
+    movies = {r["title"] for r in seasons.review(app.catalog, app.cfg.data["holidays"].get("christmas") or {}) if r["movie"]}
+    return sorted({s["title"] for s in app.catalog.shows.values()} | movies, key=str.lower)
+
+
+def _cutout_for(app, name: str, show: str) -> str:
+    """Which of them a picture's for: the one that was picked, or by the file's name."""
+    from . import xmaskit
+    titles = [x["title"] for x in [*app.catalog.shows.values(), *app.catalog.movies.values()]]
+    return show if show in titles else xmaskit.show_named(name, titles)
+
+
+@router.get("/christmas/cutouts")
+async def christmas_cutouts(app=Depends(signed_in)):
+    """The Christmas pictures of shows' characters, and the shows there could be some for."""
+    from . import xmaskit
+    return {"cutouts": xmaskit.cutouts(), "shows": _cutout_titles(app)}
+
+
+@router.post("/christmas/cutouts")
+async def christmas_cutout_add(request: Request, name: str = "", show: str = "", app=Depends(signed_in)):
+    from . import xmaskit
+    title = _cutout_for(app, name, show)
+    if not title:
+        raise HTTPException(400, "Which show or movie is it? Pick one, or name the file after it (“SpongeBob SquarePants Christmas.png”).")
+    data = await request.body()
+    if len(data) > 15_000_000:
+        raise HTTPException(400, "That picture is too big (15 MB at most)")
+    try:
+        return {"file": await asyncio.to_thread(xmaskit.add_cutout, data, title), "show": title}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.delete("/christmas/cutouts/{name}")
+async def christmas_cutout_remove(name: str, app=Depends(signed_in)):
+    from . import xmaskit
+    try:
+        xmaskit.remove_cutout(name)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    return {"ok": True}
 
 
 @router.get("/christmas/titles")
