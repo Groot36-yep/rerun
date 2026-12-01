@@ -90,6 +90,7 @@ async def _render(app, ch: dict, start: float, length: float, final) -> str:
     # The live stream's own code decides the logo, the banner and the templates; a stand-in stream
     # whose clock is set to each piece's start lets the preview use it unchanged.
     stand_in = ChannelStream.__new__(ChannelStream)
+    stand_in.patience = 60.0  # nobody's waiting for the next frame here: wait for the real thing
     stand_in.mgr = app.streams
     stand_in.cid = ch["id"]
     pieces, t, n = [], start, 0

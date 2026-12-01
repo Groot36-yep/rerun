@@ -433,7 +433,7 @@ class FFmpeg:
         if on_chip:  # sized on the chip; anything drawn over it is drawn by the processor, then sent back
             fit = f"{self.gpu_fit(W, H)},hwdownload,format=nv12"
         tpl = ov.get("template") if can and os.path.isfile((ov.get("template") or {}).get("file") or "") else None
-        anims = [a for a in ov.get("anims") or [] if can and os.path.isfile(a.get("bar") or "")]
+        anims = [a for a in ov.get("anims") or [] if can and os.path.isfile(a.get("file") or a.get("bar") or "")]
         card = ov.get("card") if can and os.path.isfile((ov.get("card") or {}).get("file") or "") else None
         if not (logo or banners or tpl or anims or card):
             vf = f"{self.gpu_fit(W, H)},{self.gpu_pad(W, H)}" if on_chip else f"{fit},{tail}"
@@ -491,7 +491,8 @@ class FFmpeg:
                     graph.append(f"[{cur}]pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={FPS}[full]")
                     cur = "full"
                 for i, an in enumerate(anims):
-                    n, cur = self._nick2009(args, graph, an, cur, n, duration, i)
+                    draw = self._xmas if an.get("kind") == "xmas" else self._nick2009
+                    n, cur = draw(args, graph, an, cur, n, duration, i)
                 graph.append(f"[{cur}]{self._vf_tail(hw)}[v]")
             else:
                 graph.append(f"[{cur}]{tail}[v]")
@@ -639,6 +640,20 @@ class FFmpeg:
                          f"eof_action=pass:{on}[{g}c]")
             cur = f"{g}c"
         return n, cur
+
+    def _xmas(self, args: list, graph: list, an: dict, cur: str, n: int, duration: float, i: int) -> tuple[int, str]:
+        """The Christmas Channel's "Up next" (xmaslook.py): a clip made beforehand, its picture above and its
+        see-through-ness (white: solid) below, laid along the bottom of the picture. One clip, one overlay: nothing
+        here waits for anything else, so nothing here can hold the stream up."""
+        W, G, g = an["W"], an["G"], f"xm{i}"
+        t0, t1 = float(an["t0"]), float(an["t0"]) + float(an["len"])
+        args += ["-i", "file:" + an["file"]]
+        graph.append(f"[{n}:v:0]setpts=PTS-STARTPTS+{t0:.3f}/TB,split[{g}a][{g}b]")
+        graph.append(f"[{g}a]crop={W}:{G}:0:0[{g}c]")
+        graph.append(f"[{g}b]crop={W}:{G}:0:{G},extractplanes=y[{g}m]")
+        graph.append(f"[{g}c][{g}m]alphamerge[{g}k]")
+        graph.append(f"[{cur}][{g}k]overlay=x=0:y=main_h-{G}:eof_action=pass:enable='between(t,{t0:.3f},{t1:.3f})'[{g}o]")
+        return n + 1, f"{g}o"
 
     def ident_cmd(self, png: str, duration: float, s: dict, burst: float | None) -> list[str]:
         """A station ID (images.station_id) as a piece of live TV: it fades up from black, drifts slowly

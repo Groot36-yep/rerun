@@ -54,6 +54,7 @@ CHANNEL_DEFAULTS = {
     "season": "",  # a holiday key: the channel only airs during that holiday
     "off_season": "card",  # card (shows "back on ...") | hide (leaves the guide)
     "holiday_mix": True,  # sprinkle in holiday episodes during the holidays
+    "xlook": True,  # a Christmas channel's own on-air look: its "Up next" and its mark in the corner (see xmaslook.py)
     "style": "",  # "2000s": a 2000s cable-style holiday day (see xmas.py) | "plain": just shuffle
     "plan": {},  # a fixed historical schedule, e.g. {"name": "abcfamily25", "year": 2008}
     # A test channel: another channel's shows cut to a minute or two each, so the logo, "Up next",
@@ -97,6 +98,7 @@ def normalize_channel(ch: dict) -> dict:
     out["season"] = out["season"] if out["season"] in seasons.PRESETS else ""
     out["off_season"] = out["off_season"] if out["off_season"] in ("card", "hide") else "card"
     out["holiday_mix"] = bool(out["holiday_mix"])
+    out["xlook"] = bool(out["xlook"])
     out["style"] = out["style"] if out["style"] in ("", "2000s", "plain") else ""
     plan = out["plan"] if isinstance(out["plan"], dict) else {}
     from .xmasdata import SCHEDULES

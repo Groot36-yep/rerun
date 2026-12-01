@@ -22,7 +22,7 @@ import secrets
 import tempfile
 import time
 
-from . import archive, images, looks, mtv, onair, seasons, trivia
+from . import archive, images, looks, mtv, onair, seasons, trivia, xmaslook
 from .listen import break_place
 from .scheduler import airs_now, in_season
 from . import channels as channels_mod
@@ -43,6 +43,7 @@ FIRST_BURST = 10.0     # fill the player's buffer quickly when a channel starts,
 # and a hiccup froze the picture. With the head start a piece's first picture comes in ~0.2 s.
 MIN_BURST = 3.0
 DRAIN_ABOVE = 4.0      # more than this past the target: no head start, let the cushion settle back
+XMAS_WAIT = 3.0        # how long a piece may wait for its Christmas "Up next" clip to be made (see xmaslook.py)
 SPLIT_BEFORE = 2.0     # a piece with a costly overlay later on stops this long before it (see _split_for_overlay)
 
 
@@ -445,8 +446,14 @@ class ChannelStream:
                 corner = await mtv.corner(H, app.cfg.data["metadata"].get("online_lookups", True))
             except Exception as e:
                 log.info("No MTV tag (%s)", e.__class__.__name__)
+        xm = xmaslook.on(ch)  # a Christmas channel has its own look, whichever network the show came from
         if corner:
             out["logo"], out["logo_at"] = corner, mtv.tag_place()
+        elif xm and s.get("screen_bug", True):
+            try:
+                out["logo"] = await asyncio.to_thread(xmaslook.corner, H)
+            except Exception as e:
+                log.info("No Christmas mark (%s)", e.__class__.__name__)
         elif s.get("screen_bug", True) and net:
             year = self._year(item)
             try:
@@ -471,6 +478,46 @@ class ChannelStream:
             return out or None
         rel_end = end - self.cursor - 1
         banners, anims = [], []
+        if xm:
+            specs = []
+            for g in onair.plan(p, idx, item, block, s, block.get("title", "")):
+                t0, t1 = max(0.5, g["t0"] - self.cursor), min(g["t1"] - self.cursor, rel_end)
+                if g["kind"] == "up_next":
+                    t0 = max(0.5, item["e"] - 32 - self.cursor)
+                    t1 = min(t0 + xmaslook.LEN, rel_end)
+                if t1 - t0 < (6 if g["kind"] == "up_next" else 5):
+                    continue  # this piece only has a sliver of it
+                try:
+                    about = g["block"] or {}
+                    who = images.character_for(g["title"], int((about.get("s") or item.get("s") or 0) // 60)) \
+                        if g["kind"] != "teaser" else None
+                    art = await images.artwork(app, about["img"]) \
+                        if about.get("img") and not who and g["kind"] != "teaser" else None
+                    specs.append((xmaslook.spec(g["title"], g["label"], H, item["s"], ch.get("name") or "", who, art,
+                                                min(xmaslook.LEN, t1 - t0)), t0))
+                except Exception as e:
+                    log.info("No %s banner (%s)", g["kind"], e.__class__.__name__)
+            ff, patience = self.mgr.ffmpeg.ffmpeg, getattr(self, "patience", XMAS_WAIT)
+            for sp, _ in specs:
+                xmaslook.prepare(sp, ff)
+            # a piece is cut off before its first clip (see _split_for_overlay), so there's time to make them;
+            # in the piece that has one, a clip that still isn't made is shown as a still picture
+            cut_off = specs and min(t for _, t in specs) > SPLIT_BEFORE + 2 and not hasattr(self, "patience")
+            until = time.monotonic() + patience
+            for sp, t0 in sorted(specs, key=lambda x: x[1]):
+                try:
+                    if cut_off or await xmaslook.wait(sp, ff, max(0.0, until - time.monotonic())):
+                        anims.append(xmaslook.anim(sp, t0))
+                    else:
+                        banners.append({"file": await asyncio.to_thread(xmaslook.still_file, sp), "art": None, "t0": t0,
+                                        "t1": t0 + sp["len"], "motion": "rise", "place": "edge"})
+                except Exception as e:
+                    log.info("No Christmas banner (%s)", e.__class__.__name__)
+            if banners:
+                out["banners"] = banners
+            if anims:
+                out["anims"] = anims
+            return out or None
         chosen_tpl, chosen_style = looks.upnext_override(app.cfg.data, tag)  # the On-air look page's pick
         for g in onair.plan(p, idx, item, block, s, block.get("title", "")):
             t0, t1 = max(0.5, g["t0"] - self.cursor), min(g["t1"] - self.cursor, rel_end)

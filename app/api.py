@@ -976,6 +976,22 @@ async def twentyfive_check(year: int = 2008, app=Depends(signed_in)):
     return {**r, "text": xmascheck.as_text(r)}
 
 
+@router.get("/christmas/look.jpg")
+async def christmas_look(app=Depends(signed_in)):
+    """What "Up next" looks like on the Christmas channel, today."""
+    def draw() -> bytes:
+        import io
+        from PIL import Image
+        from . import xmaslook
+        name = next((c["name"] for c in app.cfg.data["channels"] if xmaslook.on(c)), "the Christmas Channel")
+        pic = xmaslook.still("How the Grinch Stole Christmas", 720, "", time.time(), name, None, None,
+                             Image.new("RGBA", (1280, 720), (54, 66, 88, 255))).convert("RGB").crop((0, 330, 1280, 720))
+        buf = io.BytesIO()
+        pic.save(buf, "JPEG", quality=90)
+        return buf.getvalue()
+    return Response(await asyncio.to_thread(draw), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
 @router.get("/christmas/titles")
 async def christmas_titles(app=Depends(signed_in)):
     """Everything that might be Christmas, why, and what you said."""
@@ -1163,7 +1179,8 @@ async def lineup_finder(key: str, body: dict | None = None, app=Depends(signed_i
 async def christmas(app=Depends(signed_in)):
     """The 2000s Christmas essentials (have / need) and the Christmas channels' style."""
     ess = xmas.essentials(app.catalog)
-    chans = [{"id": c["id"], "name": c["name"], "number": c["number"], "style": channels_mod.christmas_style(c)}
+    chans = [{"id": c["id"], "name": c["name"], "number": c["number"], "style": channels_mod.christmas_style(c),
+              "xlook": c.get("xlook", True)}
              for c in app.cfg.data["channels"] if c.get("season") == "christmas" and not c.get("plan")]
     return {"essentials": ess, "have": sum(1 for e in ess if e["have"]), "total": len(ess), "channels": chans,
             "has_story": bool(xmas.christmas_story(app.catalog)),

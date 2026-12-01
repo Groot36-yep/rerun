@@ -1186,6 +1186,12 @@ async function christmasPanel() {
           catch (x) { toast(x.message, true); }
         })))
         : h("p", { class: "hint" }, "Add a Christmas channel from the calendar below; it gets the 2000s treatment."),
+      r.channels.map((c) => h("div", { class: "row", style: { marginTop: "6px" } },
+        toggle(`${c.number} ${c.name}: its own Up next and corner mark`, c.xlook, async (val) => {
+          try { await api("PUT", `/api/channels/${c.id}`, { xlook: val }); toast(val ? "Christmas look on" : "Back to each network's look"); }
+          catch (x) { toast(x.message, true); }
+        }))),
+      r.channels.some((c) => c.xlook) ? h("img", { class: "xlook", src: "/api/christmas/look.jpg", alt: "The Christmas Up next: a sign in the snow, the next title, and a snow globe counting the days" }) : null,
       h("details", { class: "subpanel" },
         h("summary", null, `2000s Christmas essentials: you have ${r.have} of ${r.total}`),
         h("p", { class: "hint" }, "The movies, specials and episodes that were on every December in the 2000s. Rerun also counts these as Christmas titles even when the name doesn't say so (Elf, The Polar Express, Home Alone)."),
