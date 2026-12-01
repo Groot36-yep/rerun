@@ -99,6 +99,8 @@ MIX_CHANCE = 0.4  # during a holiday, 40% of a show's slots on regular channels 
 
 _DATE = re.compile(r"^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
 _cache: dict = {}
+# What you've said yourself on the 25 Days page: {"yes": ids that are Christmas, "no": ids that aren't}
+xmas_says: dict = {"yes": set(), "no": set()}
 
 
 def valid_date(s: str) -> bool:
@@ -142,10 +144,19 @@ def matches(cat, key: str, conf: dict) -> dict:
     preset = PRESETS.get(key)
     if not preset:
         return {"episodes": set(), "movies": set()}
-    ck = (id(cat), cat.scanned_at, key, json.dumps(conf.get("words") or [], sort_keys=True))
+    ck = (id(cat), cat.scanned_at, key, json.dumps(conf.get("words") or [], sort_keys=True),
+          _says() if key == "christmas" else None)
     hit = _cache.get(ck)
     if hit is not None:
         return hit
+    if key == "christmas":  # words alone let in too much (Santa Ana, the North Pole): see xmasjudge.py
+        rows = review(cat, conf)
+        out = {"episodes": {r["id"] for r in rows if r["in"] and not r["movie"]},
+               "movies": {r["id"] for r in rows if r["in"] and r["movie"]}}
+        if len(_cache) > 64:
+            _cache.clear()
+        _cache[ck] = out
+        return out
     extra = conf.get("words") or []
     title_rx = _rx(preset["title"] + extra)
     sum_rx = _rx(preset["summary"] + extra)
@@ -166,15 +177,62 @@ def matches(cat, key: str, conf: dict) -> dict:
                 or any(hit_text(col_rx, c) for c in m.get("collections", []))
                 or genres & {g.lower() for g in m.get("genres", [])}):
             movies.add(m["id"])
-    if key == "christmas":  # Elf, The Polar Express, Home Alone... whose titles don't say Christmas
-        from .xmas import christmas_ids
-        extra_ids = christmas_ids(cat)
-        movies |= extra_ids["movies"]
-        eps |= extra_ids["episodes"]
     out = {"episodes": eps, "movies": movies}
     if len(_cache) > 64:
         _cache.clear()
     _cache[ck] = out
+    return out
+
+
+def _says() -> tuple:
+    return tuple(sorted(xmas_says["yes"])), tuple(sorted(xmas_says["no"]))
+
+
+def review(cat, conf: dict | None = None) -> list[dict]:
+    """Everything that might be Christmas, with the verdict and the reason for it: [{"id", "movie", "show", "title",
+    "date", "verdict", "why", "said", "in"}]. Only what's "in" plays on the Christmas channels."""
+    from . import xmasjudge
+    from .xmas import christmas_ids
+    words = (conf or {}).get("words") or []
+    known = christmas_ids(cat)
+    known = known["movies"] | known["episodes"]
+    out = []
+
+    def add(x: dict, show: dict | None, verdict: str, why: str):
+        said = "yes" if x["id"] in xmas_says["yes"] else "no" if x["id"] in xmas_says["no"] else ""
+        if not verdict and not said:
+            return
+        out.append({"id": x["id"], "movie": show is None, "show": (show or {}).get("title", ""),
+                    "title": x.get("title", ""), "year": x.get("year") or 0, "date": x.get("date", ""),
+                    "verdict": verdict, "why": why, "said": said, "in": (said or verdict) == "yes"})
+
+    festive = re.compile(r"christmas|xmas|^holidays?\b", re.I)
+    for sid, show in cat.shows.items():
+        eps = cat.episodes.get(sid, [])
+        # a series that's all Christmas: its name says so, or a short one you filed under Christmas. (A long
+        # series in a Christmas collection is there for its Christmas episodes.)
+        whole = re.search(r"christmas(?! island)|\bxmas\b", show.get("title") or "", re.I) or (
+            len(eps) <= 6 and any(festive.search(c) for c in show.get("collections", [])))
+        about = f"{show.get('title', '')} {show.get('summary', '')}"
+        for e in eps:
+            if e["id"] in known:
+                add(e, show, "yes", "on Rerun's list of Christmas titles")
+            elif whole:
+                add(e, show, "yes", "from a Christmas series")
+            else:
+                add(e, show, *xmasjudge.judge(e.get("title"), e.get("summary"), e.get("date", ""), show=about,
+                                              genres=show.get("genres"), words=words))
+    for m in cat.movies.values():
+        if m["id"] in known:
+            add(m, None, "yes", "on Rerun's list of Christmas titles")
+        elif any(festive.search(c) for c in m.get("collections", [])):
+            add(m, None, "yes", "in your Christmas collection")
+        else:
+            v, why = xmasjudge.judge(m.get("title"), m.get("summary"), m.get("date", ""), movie=True,
+                                     genres=m.get("genres"), words=words)
+            if v != "yes" and "holiday" in {g.lower() for g in m.get("genres", [])}:
+                v, why = "yes", "Plex says it's a Holiday movie"
+            add(m, None, v, why)
     return out
 
 

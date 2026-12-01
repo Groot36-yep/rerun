@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 
 from urllib.parse import quote
 
-from . import __version__, seasons, xmas, xmasdata
+from . import __version__, seasons, xmas, xmascheck, xmasdata
 from . import archive as archive_mod
 from . import lineups as lineups_mod
 from . import youtube as youtube_mod
@@ -913,7 +913,7 @@ async def holiday_channel(key: str, body: dict | None = None, app=Depends(signed
 # ---- ABC Family's 25 Days of Christmas, and the 2000s Christmas channel ----------------------
 
 def _plan_channel(app) -> dict | None:
-    return next((c for c in app.cfg.data["channels"] if (c.get("plan") or {}).get("name") == "abcfamily25"), None)
+    return xmascheck.plan_channel(app)
 
 
 def _year(year) -> int:
@@ -963,6 +963,42 @@ async def twentyfive_need(year: int = 2008, app=Depends(signed_in)):
                       for w in sorted(group, key=lambda w: w["title"].lower())]
             lines.append("")
     return PlainTextResponse("\n".join(lines))
+
+
+@router.get("/25days/check")
+async def twentyfive_check(year: int = 2008, app=Depends(signed_in)):
+    """Is Christmas ready? Every title, the planned guide against the timetable, and what counts as Christmas."""
+    for c in list(app.cfg.data["channels"]):  # the newest plan, all the way to the end of the guide
+        if (c.get("season") == "christmas" or c.get("plan")) and c.get("enabled", True):
+            await app.schedules.ensure(c)
+    r = await asyncio.to_thread(xmascheck.check, app, _year(year))
+    return {**r, "text": xmascheck.as_text(r)}
+
+
+@router.get("/christmas/titles")
+async def christmas_titles(app=Depends(signed_in)):
+    """Everything that might be Christmas, why, and what you said."""
+    rows = seasons.review(app.catalog, app.cfg.data["holidays"].get("christmas") or {})
+    rows.sort(key=lambda r: (r["movie"], r["show"].lower(), r["title"].lower()))
+    return {"titles": rows}
+
+
+@router.put("/christmas/titles/{item}")
+async def christmas_say(item: str, body: dict, app=Depends(signed_in)):
+    """Your say on one title: "yes" it's Christmas, "no" it isn't, "" for Rerun's own verdict."""
+    said = str(body.get("say") or "")
+    if said not in ("", "yes", "no"):
+        raise HTTPException(400, "Say yes, no or nothing")
+    if item not in app.catalog.items:
+        raise HTTPException(404, "That's not in your library any more")
+    for k in ("yes", "no"):
+        seasons.xmas_says[k].discard(item)
+    if said:
+        seasons.xmas_says[said].add(item)
+    app.cfg.data["xmas_says"] = {k: sorted(v) for k, v in seasons.xmas_says.items()}
+    app.cfg.save()
+    asyncio.create_task(app.schedules.replan_christmas())
+    return {"ok": True}
 
 
 @router.post("/25days/channel")

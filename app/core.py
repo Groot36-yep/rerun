@@ -105,6 +105,8 @@ class App:
         from .picture import PictureCheck
         self.picture = PictureCheck(self)
         channels_mod.hidden_filler = set(self.cfg.data.get("hidden_filler") or [])
+        says = self.cfg.data.get("xmas_says") or {}
+        seasons.xmas_says = {"yes": set(says.get("yes") or []), "no": set(says.get("no") or [])}
         if not self.cfg.data.get("breaks_between_shows"):  # once: shows and movies play straight through
             for ch in self.cfg.data.get("channels") or []:
                 (ch.setdefault("commercials", {}))["break_style"] = "end"
@@ -269,6 +271,7 @@ class App:
                 asyncio.ensure_future(self.schedules.ensure(ch, time.time() + 6 * 3600))
         asyncio.ensure_future(self.schedules.replan_missing())
         asyncio.ensure_future(self.schedules.replan_mtv())
+        asyncio.ensure_future(self.schedules.replan_christmas())
         asyncio.ensure_future(self._listen_to_new())
         self.picture.start()  # new commercials from the scan
 

@@ -24,7 +24,7 @@ from datetime import datetime
 
 from . import seasons
 from . import airtimes, archive
-from . import lineups, mtv, xmas
+from . import lineups, mtv, xmas, xmasdata, xmasjudge
 from .channels import christmas_style, content_signature, filler_pool, network_key, resolve
 from .listen import break_place, norm as show_norm
 from .networks import family_for
@@ -420,7 +420,8 @@ class Builder:
 
     def _next_media(self, prog: dict, t: float = 0) -> list[dict]:
         items = self.cat.items
-        shelf = frozenset() if self.ch.get("season") else self._shelved(t)
+        shelf = self._shelved(t) if not self.ch.get("season") else (
+            self._shelved(t) - self._holiday_ids(self.ch["season"]) if self.ch.get("plan") else frozenset())
         if prog["kind"] == "show":
             ids = [e["id"] for e in self.cat.episodes.get(prog["show"], [])]
             special = self._holiday_pick(t, ids, prog["show"])
@@ -1319,6 +1320,7 @@ class Builder:
         """Something Christmassy from your library that fits a slot you don't have the title for."""
         found = seasons.matches(self.cat, "christmas", self.holidays.get("christmas") or {})
         ids = sorted(i for i in found["movies"] | found["episodes"] if i in self.cat.items)
+        ids = [i for i in ids if not xmasjudge.adult(self.cat, self.cat.items[i])]  # it's ABC Family
         fit = [i for i in ids if self.cat.items[i]["dur"] <= length * 0.85]
         if not fit:
             return []
@@ -1384,7 +1386,7 @@ class Builder:
                 prog = self._next_program()
                 media = self._next_media(prog, t)
                 dur = sum(m["dur"] for m in media)
-                if media and dur <= room:
+                if media and dur <= room and not any(xmasjudge.adult(self.cat, m) for m in media):
                     end = self._plan_end(t, dur)
                     if end > limit or limit - end < 300:
                         end = limit
@@ -1427,6 +1429,7 @@ class Schedules:
         self.playouts: dict[str, Playout] = {}
         self.locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.dir = DATA_DIR / "playouts"
+        self._xsigs: dict[str, tuple] = {}
 
     def get(self, cid: str) -> Playout:
         p = self.playouts.get(cid)
@@ -1451,7 +1454,35 @@ class Schedules:
             tell()
 
     def sig(self, ch: dict) -> str:
-        return content_signature(ch, self.app.cfg.data.get("holidays"))
+        return content_signature(ch, self.app.cfg.data.get("holidays")) + self._christmas_sig(ch)
+
+    def _christmas_sig(self, ch: dict) -> str:
+        """Which titles a Christmas channel has to play. Part of its signature, so it's planned again (from the end
+        of what's on) when one is added to Plex, or you say something is or isn't Christmas, rather than days later
+        when the plan runs out. Other channels never change."""
+        if ch.get("season") != "christmas" and not ch.get("plan"):
+            return ""
+        cat = self.app.catalog
+        found = seasons.matches(cat, "christmas", (self.app.cfg.data.get("holidays") or {}).get("christmas") or {})
+        year = int((ch.get("plan") or {}).get("year") or 0)
+        key = (id(cat), cat.scanned_at, id(found), year)
+        if self._xsigs.get(ch["id"], (None,))[0] != key:
+            has = [sorted(found["episodes"]), sorted(found["movies"])]
+            if year in xmasdata.SCHEDULES:
+                keys = sorted({k for slots in xmasdata.SCHEDULES[year].values() for *_, k in slots})
+                has.append([(xmas.find_key(cat, k) or {}).get("id") for k in keys])
+            self._xsigs[ch["id"]] = (key, "-" + hashlib.sha1(repr(has).encode()).hexdigest()[:12])
+        return self._xsigs[ch["id"]][1]
+
+    async def replan_christmas(self):
+        """After a library scan, or your say on what's Christmas: the Christmas channels, right away (each only if
+        what it has to play has changed)."""
+        for ch in list(self.app.cfg.data["channels"]):
+            if (ch.get("season") == "christmas" or ch.get("plan")) and ch.get("enabled", True):
+                try:
+                    await self.ensure(ch, time.time() + 6 * 3600)
+                except Exception:
+                    log.exception("Could not rebuild the schedule for %s", ch.get("name"))
 
     async def replan_breaks(self):
         """Plan every channel with commercials again from the end of what's on now: after commercials were

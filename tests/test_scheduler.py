@@ -15,7 +15,7 @@ from app.channels import normalize_channel, resolve, suggest  # noqa: E402
 from app.scheduler import OVERFILL_MAX, Builder, Playout, clip_holidays, in_season, promo_rule, tz_offset  # noqa: E402
 from app import airtimes  # noqa: E402
 from app.listen import break_place  # noqa: E402
-from app.seasons import DEFAULT_HOLIDAYS, matches  # noqa: E402
+from app.seasons import DEFAULT_HOLIDAYS, matches, review  # noqa: E402
 from datetime import datetime  # noqa: E402
 
 
@@ -711,7 +711,9 @@ async def main():
     xmas = matches(cat, "christmas", DEFAULT_HOLIDAYS["christmas"])
     names = sorted(cat.items[e]["title"] for e in xmas["episodes"])
     print("christmas episodes found:", names)
-    assert names == ["Hey Arnold 3", "Jingle Barnacles", "Rugrats Christmas", "The Santa Experience"], names
+    assert names == ["Hey Arnold 3", "Rugrats Christmas", "The Santa Experience"], names
+    doubt = [r["title"] for r in review(cat) if not r["in"]]
+    assert doubt == ["Jingle Barnacles"], f"one word alone is kept off until you say: {doubt}"
     assert len(matches(cat, "halloween", DEFAULT_HOLIDAYS["halloween"])["episodes"]) == 1
 
     xchan = normalize_channel({"id": "xmas", "name": "Christmas Channel", "seed": 4, "season": "christmas",

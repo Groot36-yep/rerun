@@ -27,7 +27,7 @@ _SPECIALS_SHOW = re.compile(r"christmas|holiday|xmas|special|rankin|classic|seus
 def norm(s: str) -> str:
     """"Dr. Seuss' How the Grinch Stole Christmas!" -> "how grinch stole christmas"."""
     s = (s or "").lower().replace("&", " and ").replace("’", "'")
-    s = re.sub(r"^(dr\.? seuss'?s?|disney'?s|walt disney'?s|rankin[/ -]bass'?s?|abc family'?s?)\s+", "", s)
+    s = re.sub(r"^(dr\.? seuss'?s?|disney'?s|walt disney'?s|rankin[/ -]bass'?s?|abc family'?s?):?\s+", "", s)
     s = re.sub(r"\((19|20)\d\d\)", " ", s)
     s = re.sub(r"[^a-z0-9 ]+", " ", s.replace("'", ""))
     words = [w for w in s.split() if w not in _STOP]
@@ -55,13 +55,16 @@ def _index(cat) -> dict:
     return idx
 
 
-def _year_ok(have: int, want: list[int], slack: int = 1) -> bool:
+def _year_ok(have, want: list[int], slack: int = 1) -> bool:
+    have = int(have or 0)
     return not have or not want or any(abs(int(have) - w) <= slack for w in want)
 
 
 def find(cat, title: str, years: list[int] | None = None, kind: str = "movie", alt: list[str] | None = None,
-         show: str = "") -> dict | None:
-    """The library item for a title: {"id", "title", "how"}; None if you don't have it."""
+         show: str = "", fits=None) -> dict | None:
+    """The library item for a title: {"id", "title", "how"}; None if you don't have it. `fits(item)` turns down
+    ones that can't be it (a 2-hour movie for a half-hour special)."""
+    fits = fits or (lambda x: True)
     idx = _index(cat)
     years = [int(y) for y in years or [] if y]
     names = [norm(t) for t in [title, *(alt or [])] if t]
@@ -73,12 +76,13 @@ def find(cat, title: str, years: list[int] | None = None, kind: str = "movie", a
             for s in shows:
                 for e in cat.episodes.get(s["id"], []):
                     en = norm(e.get("title", ""))
-                    if en and any(en == n or (len(n) > 6 and (n in en or en in n)) for n in names):
+                    if en and any(en == n or (len(n) > 6 and n in en and _year_ok((e.get("date") or "0")[:4], years))
+                                  for n in names):
                         return {"id": e["id"], "title": f"{s['title']} – {e['title']}", "how": "episode"}
         return None
     for n in names:  # a movie (TV specials are often filed as movies)
         for m in idx["movies"].get(n, []):
-            if _year_ok(m.get("year"), years):
+            if _year_ok(m.get("year"), years) and fits(m):
                 return {"id": m["id"], "title": f"{m['title']} ({m.get('year') or '?'})", "how": "movie"}
     if kind == "special":
         for n in names:  # or as an episode of a "Christmas specials" show
@@ -86,19 +90,39 @@ def find(cat, title: str, years: list[int] | None = None, kind: str = "movie", a
                 show_t = cat.shows.get(e["show"], {}).get("title", "")
                 # a short name like "Jack Frost" only counts inside a specials collection, not as a
                 # sitcom episode that happens to share it
-                if len(n.split()) >= 3 or _SPECIALS_SHOW.search(show_t):
+                if (len(n.split()) >= 3 or _SPECIALS_SHOW.search(show_t)) and fits(e) and \
+                        _year_ok((e.get("date") or "0")[:4], years):
                     return {"id": e["id"], "title": f"{show_t} – {e['title']}", "how": "episode"}
         for n in names:  # or as a show of its own with one episode
             for s in idx["shows"].get(n, []):
                 eps = cat.episodes.get(s["id"], [])
-                if eps:
+                if eps and len(eps) <= 3 and _year_ok(s.get("year"), years) and fits(eps[0]):
                     return {"id": eps[0]["id"], "title": s["title"], "how": "show"}
     return None
 
 
 def find_key(cat, key: str) -> dict | None:
     info = xmasdata.title_info(key)
-    return find(cat, info["title"], info["years"], info["kind"], info["alt"])
+    slot = longest_slot(key)
+
+    def fits(x: dict) -> bool:
+        dur = x.get("dur") or 0
+        return dur >= 40 * 60 if info["kind"] == "movie" else dur <= max(slot, 1800) * 1.1
+    return find(cat, info["title"], info["years"], info["kind"], info["alt"], fits=fits)
+
+
+def longest_slot(key: str) -> float:
+    """The longest slot ABC Family gave a title, in seconds."""
+    hit = _cache.get("slots")
+    if hit is None:
+        hit = {}
+        for days in xmasdata.SCHEDULES.values():
+            for slots in days.values():
+                for s, e, k in slots:
+                    (sh, sm), (eh, em) = (map(int, x.split(":")) for x in (s, e))
+                    hit[k] = max(hit.get(k, 0), ((eh * 60 + em - sh * 60 - sm) % 1440) * 60)
+        _cache["slots"] = hit
+    return hit.get(key, 0)
 
 
 # ---- have / need lists ------------------------------------------------------------------------

@@ -1272,6 +1272,9 @@ async function viewTwentyFive() {
             h("ul", { class: "want-list have" }, r.wants.filter((w) => w.have).map((w) => h("li", { title: `Matched: ${w.match}` },
               h("b", null, w.title), h("span", { class: "muted" }, ` · ${w.match}`))))))),
 
+      xmasCheck(year),
+      xmasTitles(),
+
       h("section", { class: "panel finder-panel" },
         h("div", { class: "eyebrow" }, "The real commercials"),
         h("h2", null, "Commercials from 25 Days broadcasts"),
@@ -1289,6 +1292,62 @@ async function viewTwentyFive() {
           })))))));
   };
   load();
+}
+
+function xmasCheck(year) {
+  const out = h("div");
+  const btn = h("button", { class: "btn primary", onclick: async () => {
+    btn.disabled = true;
+    btn.textContent = "Checking…";
+    try {
+      const r = await api("GET", `/api/25days/check?year=${year}`);
+      fill(out,
+        h("p", { class: "lede" }, !r.bad && !r.warn && !r.need ? "Everything is right." : [r.bad ? `${r.bad} wrong` : "Nothing is wrong", r.warn ? `${r.warn} to look at` : null, r.need ? `${plural(r.need, "title")} to get` : null].filter(Boolean).join(", ") + "."),
+        r.groups.map((g) => h("div", { class: "xcheck" }, h("h3", null, g.name),
+          h("ul", null, g.lines.map((l) => h("li", { class: l.level }, l.text))))),
+        h("button", { class: "btn small", onclick: () => copyText(r.text) }, "Copy the results"));
+    } catch (x) { fill(out, h("p", { class: "error" }, x.message)); }
+    btn.disabled = false;
+    btn.textContent = "Check again";
+  } }, "Check everything");
+  return h("section", { class: "panel" },
+    h("div", { class: "eyebrow" }, "Before it airs"),
+    h("h2", null, "Is it ready?"),
+    h("p", { class: "lede" }, "Checks the channel and its dates, every title against your file and its slot, the planned guide against ABC Family's timetable, and that everything on your Christmas channels is Christmas. It finishes planning the next three days first, so give it a moment."),
+    h("div", { class: "row" }, btn), out);
+}
+
+function xmasTitles() {
+  const box = h("section", { class: "panel" });
+  const load = async () => {
+    let r;
+    try { r = await api("GET", "/api/christmas/titles"); } catch (x) { fill(box, h("p", { class: "error" }, x.message)); return; }
+    const open = new Set([...box.querySelectorAll("details[open]")].map((d) => d.dataset.k));
+    const say = async (t, what) => {
+      try { await api("PUT", `/api/christmas/titles/${t.id}`, { say: what }); await load(); } catch (x) { toast(x.message, true); }
+    };
+    const row = (t) => h("li", null,
+      h("div", null, h("b", null, t.movie ? t.title : `${t.show}: ${t.title}`), t.movie && t.year ? ` (${t.year})` : "",
+        h("span", { class: "muted" }, ` · ${t.said ? `you said ${t.said === "yes" ? "it's Christmas" : "it isn't"}` : t.why}`)),
+      h("div", { class: "row" },
+        t.said ? h("button", { class: "btn small quiet", onclick: () => say(t, "") }, "Undo") : null,
+        t.in ? h("button", { class: "btn small", onclick: () => say(t, "no") }, "Not Christmas")
+          : h("button", { class: "btn small primary", onclick: () => say(t, "yes") }, "It's Christmas")));
+    const list = (k, name, rows, isOpen) => rows.length ? h("details", { class: "subpanel", "data-k": k, open: open.size ? open.has(k) : isOpen },
+      h("summary", null, `${name} · ${rows.length}`), h("ul", { class: "xmas-titles" }, rows.map(row))) : null;
+    const T = r.titles;
+    const doubt = T.filter((t) => !t.in && !t.said);
+    fill(box,
+      h("div", { class: "eyebrow" }, "What counts as Christmas"),
+      h("h2", null, doubt.length ? `${doubt.length} to decide` : "Nothing to decide"),
+      h("p", { class: "lede" }, "Only titles that are clearly Christmas play on your Christmas channels. Ones with just a word in common (Santa Ana, the North Pole, a mention in passing) are kept off until you say. Your answers are remembered, and the guide is planned again right away."),
+      list("doubt", "Kept off: not sure", doubt, true),
+      list("eps", "Playing: episodes", T.filter((t) => t.in && !t.movie), false),
+      list("mov", "Playing: movies", T.filter((t) => t.in && t.movie), false),
+      list("no", "You said these aren't Christmas", T.filter((t) => t.said === "no"), false));
+  };
+  load();
+  return box;
 }
 
 function twentyFiveFinder(year, d, reload) {

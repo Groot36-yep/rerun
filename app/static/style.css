@@ -487,6 +487,19 @@ th { font: 600 10.5px var(--caps); letter-spacing: .15em; text-transform: upperc
 .want-list li { padding: 7px 0 7px 22px; border-bottom: 1px solid var(--rule); font-size: 14px; position: relative; }
 .want-list li::before { content: "○"; position: absolute; left: 2px; color: var(--rust); }
 .want-list.have li::before { content: "✓"; color: var(--olive); }
+.xcheck { margin-top: 18px; }
+.xcheck h3 { margin: 0 0 4px; }
+.xcheck ul { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow: auto; border-top: 1px solid var(--rule); }
+.xcheck li { padding: 6px 0 6px 24px; font-size: 14px; position: relative; border-bottom: 1px solid var(--rule); }
+.xcheck li::before { content: "✓"; position: absolute; left: 3px; color: var(--olive); font-weight: 700; }
+.xcheck li.need::before { content: "○"; color: var(--rust); font-weight: 400; }
+.xcheck li.warn::before { content: "!"; left: 7px; color: var(--rust); }
+.xcheck li.bad { color: var(--rust); font-weight: 600; }
+.xcheck li.bad::before { content: "✕"; color: var(--rust); }
+.xmas-titles { list-style: none; margin: 6px 0 0; padding: 0; max-height: 460px; overflow: auto; }
+.xmas-titles li { display: flex; gap: 14px; align-items: center; justify-content: space-between; padding: 8px 6px 8px 0; border-bottom: 1px solid var(--rule); font-size: 14px; }
+.xmas-titles .row { flex: none; margin: 0; }
+@media (max-width: 640px) { .xmas-titles li { flex-direction: column; align-items: flex-start; } }
 .finder-log { list-style: none; padding: 10px 14px; margin: 12px 0 0; background: var(--white); border: 1px solid var(--rule); border-radius: 6px; font-size: 13px; color: var(--ink-2); }
 .finder-log li + li { margin-top: 4px; }
 .days { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 14px; }
