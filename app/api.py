@@ -1465,6 +1465,37 @@ async def xmas_music_upload(request: Request, name: str = "", key: str = "", app
         part.unlink(missing_ok=True)
 
 
+@router.post("/christmas/music/sync")
+async def xmas_music_sync(body: dict, app=Depends(signed_in)):
+    """Line videos up with your own copies of the songs (or cut one where you say)."""
+    try:
+        at, to = body.get("at"), body.get("to")
+        app.xmas_music.start_sync([str(k) for k in body.get("keys") or []], None if at is None else float(at), None if to is None else float(to), bool(body.get("sound", True)))
+    except (ValueError, TypeError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@router.post("/christmas/music/unsync")
+async def xmas_music_unsync(body: dict, app=Depends(signed_in)):
+    try:
+        app.xmas_music.unsync(str(body.get("key") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@router.get("/christmas/music/watch")
+async def xmas_music_watch(key: str, now: bool = False, app=Depends(signed_in)):
+    """A song's video, to look at on the page: as it came, or (`now`) as it's on the air."""
+    from . import music
+    r = app.xmas_music.mine().get(key)
+    f = r and ((music.OWN / r["file"]) if now and r.get("file") else app.xmas_music.original(r))
+    if not f or not f.is_file():
+        raise HTTPException(404)
+    return FileResponse(f, media_type="video/webm" if f.suffix == ".webm" else "video/mp4", headers={"Cache-Control": "no-store"})
+
+
 @router.post("/christmas/music/rename")
 async def xmas_music_rename(body: dict, app=Depends(signed_in)):
     try:

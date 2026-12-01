@@ -874,6 +874,18 @@ button.chip { font: inherit; font-size: 14px; color: inherit; }
 .xm-song > .btn { justify-self: stretch; text-align: center; justify-content: center; white-space: nowrap; padding-left: 6px; padding-right: 6px; }
 .xm-pickme { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 14px; align-items: center; cursor: pointer; font: inherit; letter-spacing: normal; text-transform: none; color: inherit; margin: 0; }
 .xm-edit { display: grid; gap: 12px; padding: 4px 6px 18px 42px; }
+.xm-line { display: grid; gap: 10px; padding: 14px 16px; background: var(--white); border: 1px solid var(--rule); border-radius: 8px; }
+.xm-line p { margin: 0; }
+.xm-line summary { cursor: pointer; font-weight: 600; }
+.xm-ok { color: var(--teal); font-weight: 600; }
+.xm-songs:has(.xm-hand[open]) { max-height: 84vh; }
+.xm-hand[open] summary { margin-bottom: 12px; }
+.xm-desk { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 16px 24px; align-items: start; }
+.xm-video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 6px; }
+.xm-marks { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; align-items: center; max-width: 420px; margin-bottom: 12px; }
+.xm-marks .btn { text-align: center; justify-content: center; }
+.xm-check { display: flex; gap: 10px; align-items: center; font: 400 16px var(--sans); letter-spacing: normal; text-transform: none; color: var(--ink); margin: 0 0 12px; cursor: pointer; }
+.xm-check input { width: 18px; height: 18px; margin: 0; accent-color: var(--teal); }
 .xm-off { justify-self: start; background: none; border: 0; padding: 0; font: 400 15px var(--sans); color: var(--maroon); text-decoration: underline; cursor: pointer; }
 .xm-none { padding: 18px 6px; }
 .xm-add { margin-top: 24px; padding-top: 4px; border-top: 1px solid var(--rule); }

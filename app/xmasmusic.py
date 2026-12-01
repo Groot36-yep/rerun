@@ -23,6 +23,7 @@ from .store import DATA_DIR, atomic_write_json
 
 log = logging.getLogger("rerun.xmasmusic")
 
+ORIGINALS = music.OWN / ".originals"      # (a folder that starts with a dot isn't read)
 FIRESIDE = music.OWN / "Christmas" / "Fireside"
 SCENES = DATA_DIR / "christmas scenes"
 OWN_SCENES = SCENES / "yours"
@@ -229,7 +230,7 @@ class XmasMusic:
         for k, r in self.mine().items():
             v = r.get("vid") or {}
             rows.append({"key": k, "artist": r["artist"], "title": r["title"], "year": r.get("year") or 0, "n": r.get("n", 0), "have": self.m.have(r),
-                         "fireside": self.fireside(r), "can": bool(r.get("part") or r.get("path")), "own": bool(r.get("own")), "up": bool(r.get("up")), "lower": self.lower(r), "off": bool(r.get("off")), "why": r.get("why", ""),
+                         "fireside": self.fireside(r), "can": bool(r.get("part") or r.get("path")), "own": bool(r.get("own")), "up": bool(r.get("up")), "lower": self.lower(r), "sync": r.get("sync") if self.m.have(r) else None, "off": bool(r.get("off")), "why": r.get("why", ""),
                          "video": {f: v.get(f) for f in ("id", "url", "title", "uploader", "duration", "views")} if v else None})
         rows.sort(key=lambda x: x["n"])
         size = 0
@@ -277,7 +278,7 @@ class XmasMusic:
         moved = False
         for n, (k, s) in enumerate(songs.items()):
             old = m.index.get(k) or {}
-            keep = {f: old[f] for f in ("v", "why", "vid", "file", "off", "director", "up", "h") if f in old}
+            keep = {f: old[f] for f in ("v", "why", "vid", "file", "off", "director", "up", "h", "orig", "sync") if f in old}
             if old.get("year") and not s["year"]:  # the music library knew what album it's from
                 s.update(year=old["year"], album=old.get("album") or s["album"])
             m.index[k] = {**s, **keep, "label": old.get("label") or "", "xmas": True, "n": n}
@@ -401,6 +402,7 @@ class XmasMusic:
             f = music.OWN / r["file"]
             f.unlink(missing_ok=True)
             Path(f"{f}.mv.json").unlink(missing_ok=True)
+        self.fresh(r)
         for x in ("file", "up", "h"):
             r.pop(x, None)
 
@@ -465,6 +467,140 @@ class XmasMusic:
         else:
             r.pop("vid", None)
             r.update(v=music.V, why="you took its video off")
+        atomic_write_json(music.INDEX, self.m.index)
+        self._soon()
+
+    # ---- lining a video up with your own copy of the song -----------------------------------------
+    def original(self, r: dict) -> Path | None:
+        """A song's video as it came, before it was cut or given your sound."""
+        f = ORIGINALS / r["orig"] if r.get("orig") else music.OWN / r["file"] if r.get("file") else None
+        return f if f and f.is_file() else None
+
+    def fresh(self, r: dict):
+        """There's a new video (or none): what was kept of the old one goes."""
+        if r.get("orig"):
+            (ORIGINALS / r["orig"]).unlink(missing_ok=True)
+        r.pop("orig", None)
+        r.pop("sync", None)
+
+    def start_sync(self, keys: list[str], at: float | None = None, to: float | None = None, sound: bool = True):
+        """Cut a song's video to where the song is, with your own copy of it for its sound. Where that is, is found by listening,
+        unless you say: `at` (and `to`), in seconds of the video as it came. `sound` False: just the cut."""
+        todo = [k for k in keys if (r := self.mine().get(k)) and self.original(r) and (not sound or self.sound(r))]
+        if not todo:
+            raise ValueError("That needs a video, and your own copy of the song in Plex" if sound else "It has no video yet")
+        if at is not None and (len(todo) > 1 or not 0 <= at < 7200 or (to is not None and not at + 5 <= to <= 7200)):
+            raise ValueError("The end has to be at least 5 seconds after the start")
+        self.m._begin(self._sync, todo, at, to, sound)
+
+    async def _listen(self, song: str, video: str) -> dict:
+        cmd = quiet.nice([sys.executable, "-m", "app.xmasalign"])
+        proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(Path(__file__).resolve().parent.parent), stdin=asyncio.subprocess.PIPE,
+                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            out, _e = await asyncio.wait_for(proc.communicate(json.dumps({"ffmpeg": self.app.ffmpeg.ffmpeg, "ffprobe": self.app.ffmpeg.ffprobe, "song": song, "video": video}).encode()), 900)
+            return json.loads(out.decode() or "{}") or {"why": "it couldn't be listened to"}
+        except (ValueError, asyncio.TimeoutError):
+            return {"why": "it couldn't be listened to"}
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+
+    async def _sync(self, todo: list[str], at: float | None, to: float | None, sound: bool):
+        m, good = self.m, 0
+        m.progress["total"] = len(todo)
+        for n, k in enumerate(todo):
+            if m.stop:
+                break
+            r = m.index[k]
+            name = f"{r['artist']} – {r['title']}"
+            try:
+                src, song = self.original(r), self.sound(r)
+                if at is None:
+                    m.progress.update(done=n, step=f"Listening to {name}")
+                    got = await self._listen(song, str(src))
+                    if got.get("why"):
+                        m._note(f"{name}: {got['why']}, so it was left as it is.")
+                        continue
+                    if len(todo) > 1 and got["share"] < 0.7:
+                        m._note(f"{name}: only part of your song is in it, so it was left as it is.")
+                        continue
+                else:
+                    got = {"at": at, "rate": 1.0, "share": 1.0, "like": 0.0}
+                m.progress.update(done=n, step=f"Cutting {name}" if not sound else f"Lining up {name}")
+                await self._cut(r, src, song if sound else None, got["at"], got["rate"], (to - at) if at is not None and to is not None else None)
+                r["sync"] = {"at": round(got["at"], 2), "rate": round(got["rate"], 4), "share": round(got["share"], 2), "sound": sound, "by": "you" if at is not None else "ear"}
+                good += 1
+                if at is None and got["share"] < 0.7:
+                    m._note(f"{name}: only {round(100 * got['share'])}% of your song matched, so part of it may not line up. Watch it.")
+                await asyncio.to_thread(atomic_write_json, music.INDEX, m.index)
+            except Exception as e:
+                m._note(f"Couldn't line up {name}: {re.sub(r'X-Plex-Token=[^ &]+', '', str(e))[:160]}")
+        m.progress["done"] = len(todo)
+        if len(todo) > 1 or good:
+            m._note(f"{good} of {len(todo)} lined up." if len(todo) > 1 else "It's lined up." if sound else "It's cut.")
+        if good:
+            self._soon()
+
+    async def _cut(self, r: dict, src: Path, song: str | None, at: float, rate: float, length: float | None):
+        """The video from `at`, made to run at the song's own speed, for as long as the song is; with the song for its sound."""
+        ff = self.app.ffmpeg.ffmpeg
+        before = max(0.0, -at) / rate       # (the song starts before the video does: its first frame waits)
+        if length is None:
+            from .xmasalign import seconds
+            length = await asyncio.to_thread(seconds, self.app.ffmpeg.ffprobe, song if song else str(src))
+            if not song:
+                length -= max(0.0, at)
+        work = music.OWN / "_up" / f"{hashlib.sha1(f'{src}{time.time_ns()}'.encode()).hexdigest()[:10]}.mp4"
+        work.parent.mkdir(parents=True, exist_ok=True)
+        fade = min(0.5, length / 8)
+        v = (f"[0:v:0]setpts=(PTS-STARTPTS)/{rate:.6f},fps=30000/1001,tpad=start_mode=clone:start_duration={before:.3f}:stop_mode=clone:stop_duration={length:.3f},"
+             f"trim=0:{length:.3f},fade=t=in:st=0:d={fade:.2f},fade=t=out:st={length - fade:.3f}:d={fade:.2f},format=yuv420p[v]")
+        a = f"[{1 if song else 0}:a:0]aresample=48000,apad,atrim=0:{length:.3f}" + ("" if song else f",afade=t=in:st=0:d=0.15,afade=t=out:st={length - fade:.3f}:d={fade:.2f}") + "[a]"
+        cmd = quiet.nice([ff, "-nostdin", "-v", "error", "-y", "-ss", f"{max(0.0, at):.3f}", "-i", "file:" + str(src), *(["-i", song if song.startswith("http") else "file:" + song] if song else []),
+                          "-filter_complex", f"{v};{a}", "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "2", "-c:a", "aac", "-b:a", "192k", "-ac", "2",
+                          "-t", f"{length:.3f}", "-movflags", "+faststart", str(work)])
+        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        try:
+            try:
+                _o, err = await asyncio.wait_for(proc.communicate(), 3600)
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+            if proc.returncode != 0:
+                raise RuntimeError(err.decode(errors="replace").strip()[-200:])
+            old = music.OWN / r["file"]
+            if not r.get("orig"):       # kept, so it can be put back or done again
+                ORIGINALS.mkdir(parents=True, exist_ok=True)
+                os.replace(old, ORIGINALS / old.name)
+                r["orig"] = old.name
+            else:
+                old.unlink(missing_ok=True)
+            Path(f"{old}.mv.json").unlink(missing_ok=True)
+            new = old.with_suffix(".mp4")
+            os.replace(work, new)
+            r["file"] = f"Christmas/{new.name}"
+            self._credits(r)
+        finally:
+            work.unlink(missing_ok=True)
+
+    def unsync(self, key: str):
+        """Put a song's video back how it came."""
+        r = self.mine().get(key)
+        src = r and r.get("orig") and self.original(r)
+        if not src:
+            raise ValueError("It's already how it came")
+        old = music.OWN / r["file"]
+        old.unlink(missing_ok=True)
+        Path(f"{old}.mv.json").unlink(missing_ok=True)
+        to = music.OWN / "Christmas" / src.name
+        os.replace(src, to)
+        r["file"] = f"Christmas/{to.name}"
+        r.pop("orig", None)
+        r.pop("sync", None)
+        self._credits(r)
         atomic_write_json(music.INDEX, self.m.index)
         self._soon()
 

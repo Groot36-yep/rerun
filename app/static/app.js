@@ -1385,12 +1385,38 @@ async function viewXmasMusic() {
     const input = h("input", { type: "file", accept: "video/*,.mkv,.avi,.ts", multiple: many, hidden: true, onchange: (e) => sendAll([...e.target.files], key) });
     return h("span", { class: "xm-file" }, h("button", { class: "btn", type: "button", disabled: !!sending, onclick: () => input.click() }, label), input);
   };
+  const clock = (n) => `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, "0")}.${Math.floor((n % 1) * 10)}`;
+  const lineup = (s) => {
+    const busy = d.progress.running, src = (now) => `${base}/watch?key=${encodeURIComponent(s.key)}${now ? "&now=true" : ""}&t=${Date.now()}`;
+    let a = s.sync ? Math.max(0, s.sync.at) : null, b = null;
+    const vid = h("video", { class: "xm-video", controls: true, preload: "metadata", src: src(false) });
+    const from = h("b"), to = h("b"), mine = h("input", { type: "checkbox", checked: s.can, disabled: !s.can, id: "xm-mine" });
+    const cut = h("button", { class: "btn", type: "button", onclick: () => call("/sync", { keys: [s.key], at: a, to: mine.checked && b === null ? null : b, sound: mine.checked }, "Cutting it") }, "Cut it there");
+    const say = () => { from.textContent = a === null ? "not set" : clock(a); to.textContent = b === null ? (mine.checked ? "when the song does" : "not set") : clock(b); cut.disabled = busy || a === null || (b !== null && b < a + 5); };
+    mine.addEventListener("change", say);
+    say();
+    return h("div", { class: "xm-line" },
+      s.sync ? h("p", { class: "xm-ok" }, s.sync.by === "ear" ? `Lined up with your copy: the song starts ${clock(Math.max(0, s.sync.at))} into the video.` : s.sync.sound ? "Cut where you said, with your copy's sound." : "Cut where you said.",
+        s.sync.by === "ear" && s.sync.share < 0.7 ? ` Only ${Math.round(100 * s.sync.share)}% of it matched, so give it a watch.` : "") : null,
+      h("div", { class: "xm-form" },
+        s.can ? h("button", { class: "btn primary", type: "button", disabled: busy, onclick: () => call("/sync", { keys: [s.key] }, "Listening to both") }, s.sync ? "Line it up again" : "Line it up with my song") : null,
+        s.sync ? h("a", { class: "btn", href: src(true), target: "_blank" }, "Watch it now") : null,
+        s.sync ? h("button", { class: "btn", type: "button", disabled: busy, onclick: () => call("/unsync", { key: s.key }, "It's back how it came") }, "Put it back") : null),
+      s.can ? h("p", { class: "hint" }, "Rerun listens for your copy of the song in the video, cuts the rest off, and uses your copy for the sound.") : null,
+      h("details", { class: "xm-hand", ontoggle: (e) => { if (e.target.open) e.target.scrollIntoView({ block: "nearest" }); } }, h("summary", null, s.can ? "Or cut it yourself" : "Cut it yourself"),
+        h("div", { class: "xm-desk" }, vid, h("div", null, h("div", { class: "xm-marks" },
+          h("button", { class: "btn small", type: "button", onclick: () => { a = vid.currentTime; say(); } }, "It starts here"), h("span", null, "Start: ", from),
+          h("button", { class: "btn small", type: "button", onclick: () => { b = vid.currentTime; say(); } }, "It ends here"), h("span", null, "End: ", to)),
+        h("label", { class: "xm-check", for: "xm-mine" }, mine, h("span", null, s.can ? "Use my own copy's sound" : "Use my own copy's sound (it isn't in your Plex music)")),
+        h("div", { class: "xm-form" }, cut)))));
+  };
   const editor = (s) => {
     const url = h("input", { type: "url", placeholder: "https://www.youtube.com/watch?v=…", "aria-label": `YouTube link for ${s.title}` });
     const a = h("input", { type: "text", value: s.artist, "aria-label": "Artist" }), t = h("input", { type: "text", value: s.title, "aria-label": "Song" });
     return h("div", { class: "xm-edit" },
       h("form", { class: "xm-form", onsubmit: async (e) => { e.preventDefault(); if (url.value.trim() && await call("/video", { key: s.key, links: [url.value] }, "Getting it")) { edit = ""; draw(); } } },
         url, h("button", { class: "btn primary", type: "submit", disabled: d.progress.running }, "Use this link"), filer("Use a file", false, s.key)),
+      s.have ? lineup(s) : null,
       s.own ? h("form", { class: "xm-form", onsubmit: async (e) => { e.preventDefault(); if (await call("/rename", { key: s.key, artist: a.value, title: t.value }, "Saved")) { edit = ""; draw(); } } },
         a, t, h("button", { class: "btn", type: "submit" }, "Save the name")) : null,
       s.have || s.video || s.own ? h("button", { class: "link xm-off", type: "button", disabled: d.progress.running, onclick: async () => {
@@ -1446,7 +1472,7 @@ async function viewXmasMusic() {
 
   const draw = () => {
     const busy = d.progress.running, S = d.songs, on = S.filter((s) => !s.off);
-    const low = on.filter((s) => s.lower);
+    const low = on.filter((s) => s.lower), loose = on.filter((s) => s.have && s.can && !s.sync);
     const get = on.filter((s) => s.video && !s.have), fire = on.filter((s) => !s.have && !s.fireside && !s.video && s.can);
     const ready = S.filter((s) => s.have || s.fireside).length, name = (id) => ((lists || []).find((l) => l.id === id) || {}).title || "";
     fill(head, pageHead("Holidays", "Christmas music channel",
@@ -1490,7 +1516,9 @@ async function viewXmasMusic() {
         h("button", { class: "btn primary", disabled: busy || !get.length, onclick: () => call("/download", { keys: get.map((s) => s.key), budget_gb: gb }, "Downloading") },
           get.length ? `Download ${plural(get.length, "video")}` : "Nothing left to download"),
         low.length ? h("button", { class: "btn", disabled: busy, onclick: () => call("/download", { keys: low.map((s) => s.key), budget_gb: gb, again: true }, "Getting them again") },
-          `Get ${plural(low.length, "video")} again in ${d.quality}p`) : null) : null,
+          `Get ${plural(low.length, "video")} again in ${d.quality}p`) : null,
+        loose.length ? h("button", { class: "btn", disabled: busy, onclick: () => call("/sync", { keys: loose.map((s) => s.key) }, "Listening to them") },
+          `Line up ${plural(loose.length, "video")} with my songs`) : null) : null,
       adder());
     const list = two.querySelector(".xm-songs");
     if (list) { list.scrollTop = scrolled; list.addEventListener("scroll", () => { scrolled = list.scrollTop; }); }

@@ -459,6 +459,8 @@ class MusicFinder:
             (dest.parent / (dest.name + ".mv.json")).write_text(json.dumps(
                 {f: s.get(f) for f in ("artist", "title", "album", "label", "year", "director")} | {"source": s["vid"]["url"]}),
                 encoding="utf-8")
+            if s.get("xmas"):
+                self.app.xmas_music.fresh(s)
             was, s["file"], s["h"] = s.get("file"), str(dest.relative_to(OWN)).replace(os.sep, "/"), tall
             if was and was != s["file"]:
                 (OWN / was).unlink(missing_ok=True)

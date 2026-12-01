@@ -949,6 +949,155 @@ async def check_own_videos():
     print("videos you add: OK")
 
 
+def tune(path, seed, secs):
+    import random
+    import struct
+    import wave
+    r_, sr, o, t_ = random.Random(seed), 16000, [], 0.0
+    while t_ < secs:
+        n, fs = r_.choice([0.22, 0.33, 0.45, 0.6]), [r_.choice([220, 247, 262, 294, 330, 349, 392, 440, 494, 523]) * m_ for m_ in (1, r_.choice([1.26, 1.5]), 2)]
+        o += [int(6500 * math.exp(-3.2 * i / (n * sr)) * sum(math.sin(2 * math.pi * f * i / sr) for f in fs) / 3) for i in range(int(n * sr))]
+        t_ += n
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(struct.pack(f"<{len(o)}h", *o))
+
+
+async def check_sync():
+    """A video lined up with your own copy of the song: found by listening, cut to it, and given its sound."""
+    from app import xmasalign as A
+    probe = FF.replace("ffmpeg.exe", "ffprobe.exe") if FF.endswith(".exe") else "ffprobe"
+    D = os.path.join(os.environ["RERUN_DATA"], "sync")
+    os.makedirs(D, exist_ok=True)
+    song, talk, other = (os.path.join(D, n) for n in ("song.wav", "talk.wav", "other.wav"))
+    tune(song, 1, 50)
+    tune(talk, 2, 24)
+    tune(other, 3, 70)
+    ls = A.seconds(probe, song)
+
+    def video(name, chain="anull", rate=1.0, intro=24.0, noise=0.00001):     # red while they talk, green for the song, blue after
+        f = os.path.join(D, name)
+        n = ls * rate
+        subprocess.run([FF, "-v", "error", "-y", "-i", talk, "-i", song, "-f", "lavfi", "-i", f"anoisesrc=d=130:a={noise}", "-filter_complex",
+                        f"[0]atrim=0:{intro},asetpts=N/SR/TB[a];[1]{chain},atempo={1 / rate:.6f}[b];[0]atrim=0:9,asetpts=N/SR/TB[c];[a][b][c]concat=n=3:v=0:a=1[d];[d][2]amix=inputs=2:duration=first:normalize=0[o];"
+                        f"color=red:s=320x240:r=25:d={intro}[x];color=lime:s=320x240:r=25:d={n:.3f}[y];color=blue:s=320x240:r=25:d=9[z];[x][y][z]concat=n=3[v]",
+                        "-map", "[v]", "-map", "[o]", "-ar", "44100", "-c:a", "aac", "-b:a", "96k", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", f], check=True)
+        return f
+    for name, args, rate in (("plain.mp4", {}, 1.0), ("tinny.mp4", {"chain": "volume=0.25,highpass=f=300,lowpass=f=3000", "noise": 0.004}, 1.0), ("fast.mp4", {"rate": 0.96}, 0.96)):
+        f = video(name, **args)
+        got = A.align(FF, probe, song, f)
+        assert abs(got.get("at", 99) - 24) < 0.06 and abs(got["rate"] - rate) < 0.002 and got["share"] > 0.8, (name, got)
+    no = os.path.join(D, "no.m4a")
+    subprocess.run([FF, "-v", "error", "-y", "-i", other, no], check=True)
+    assert A.align(FF, probe, song, no).get("why"), "heard a song that isn't there"
+    assert A.line([]) is None and A.line([(0, 5, 0.2)]) is None
+    k_ = A.line([(0.0, 10.0, .9), (16.0, 26.0, .9), (32.0, 42.0, .9), (48.0, 3.0, .5)])
+    assert abs(k_["at"] - 10) < 0.01 and abs(k_["rate"] - 1) < 0.001 and k_["share"] == 0.75
+
+    app = make_app([track("Alvin", "Chipmunk Song", path=song), track("Wham!", "Last Christmas", path=other), track("No", "Copy")])
+    app.ffmpeg.ffprobe = probe
+    xm, m = app.xmas_music, app.music
+    m.index.clear()
+    youtube.search, youtube.available = lambda q, n: [], lambda: True
+    xm.start("2", "x")
+    await m.task
+    c, w, n_ = (music.key_of(*x) for x in (("Alvin", "Chipmunk Song"), ("Wham!", "Last Christmas"), ("No", "Copy")))
+    m.index[n_].update(part="", path="")
+    for bad in ([], ["no"], [c]):
+        try:
+            xm.start_sync(bad)
+            raise SystemExit(f"took {bad}")
+        except ValueError:
+            pass
+    up = music.OWN / "_up"
+    up.mkdir(exist_ok=True)
+
+    def part(f):
+        return shutil.copy(f, up / f"p{os.path.basename(f)}")
+    for k, f in ((c, "plain.mp4"), (w, "plain.mp4"), (n_, "plain.mp4")):
+        from pathlib import Path
+        await xm.add_file("x.mp4", Path(part(os.path.join(D, f))), k)
+    came = {k: music.OWN / m.index[k]["file"] for k in (c, w, n_)}
+
+    def color(f, at):
+        b = subprocess.run([FF, "-v", "error", "-ss", f"{at:.2f}", "-i", str(f), "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"], capture_output=True).stdout
+        px = Image.open(io.BytesIO(b)).convert("RGB").getpixel((160, 120))
+        return "rgb"[px.index(max(px))] if max(px) > 60 else "-"
+    xm.start_sync([c])
+    await m.task
+    r_ = m.index[c]
+    out = music.OWN / r_["file"]
+    assert m.progress["error"] == "" and r_["sync"]["by"] == "ear" and abs(r_["sync"]["at"] - 24) < 0.06 and r_["sync"]["sound"], (m.progress, r_)
+    assert abs(A.seconds(probe, str(out)) - ls) < 0.15, "it isn't as long as the song"
+    assert [color(out, t) for t in (0.8, 25, ls - 0.9)] == ["g", "g", "g"], "some of it isn't the song"
+    back = A.align(FF, probe, song, str(out))
+    assert abs(back["at"]) < 0.03 and back["like"] > 0.95 and back["share"] == 1, f"the sound isn't your copy, from the start: {back}"
+    assert music.credits_of(str(out))["title"] == "Chipmunk Song" and (M.ORIGINALS / r_["orig"]).is_file() and xm.original(r_) == M.ORIGINALS / r_["orig"]
+    assert [x for x in await scan_folder(str(music.OWN), "music_videos", Prober(probe)) if ".originals" in x["file"]] == [], "the one it came from is on the channel as well"
+    # one that isn't your recording is left alone, and says so; a song you've no copy of can still be cut
+    xm.start_sync([w])
+    await m.task
+    assert not m.index[w].get("sync") and came[w].is_file() and any("different recording" in x for x in m.progress["log"]), m.progress["log"]
+    try:
+        xm.start_sync([n_])
+        raise SystemExit("lined up with nothing")
+    except ValueError:
+        pass
+    for bad in ((-1, 20), (10, 12), (9000, None)):
+        try:
+            xm.start_sync([n_], *bad, False)
+            raise SystemExit(f"took {bad}")
+        except ValueError:
+            pass
+    xm.start_sync([n_], 20.0, 40.0, False)
+    await m.task
+    f = music.OWN / m.index[n_]["file"]
+    assert abs(A.seconds(probe, str(f)) - 20) < 0.2 and [color(f, t) for t in (1, 3.2, 4.8, 19)] == ["r", "r", "g", "g"], "it isn't cut where it was said"
+    # by hand, with your sound: from there, for as long as the song is
+    xm.start_sync([w], 30.0, None, True)
+    await m.task
+    f = music.OWN / m.index[w]["file"]
+    assert abs(A.seconds(probe, str(f)) - A.seconds(probe, other)) < 0.2 and A.align(FF, probe, other, str(f))["like"] > 0.95, "that isn't your copy's sound"
+    # done again it starts from the video as it came; and it can be put back
+    xm.start_sync([c], 0.0, 10.0, False)
+    await m.task
+    assert color(music.OWN / m.index[c]["file"], 5) == "r" and len(list(M.ORIGINALS.iterdir())) == 3
+    xm.unsync(c)
+    r_ = m.index[c]
+    assert "sync" not in r_ and "orig" not in r_ and abs(A.seconds(probe, str(music.OWN / r_["file"])) - (33 + ls)) < 0.3 and music.credits_of(str(music.OWN / r_["file"]))["artist"] == "Alvin"
+    try:
+        xm.unsync(c)
+        raise SystemExit("put it back twice")
+    except ValueError:
+        pass
+    # looking again keeps it; a new video, or taking it off, clears what was kept of the old one
+    xm.start("2", "x")
+    await m.task
+    assert m.index[w].get("sync") and m.index[w].get("orig")
+    keep_ = M.ORIGINALS / m.index[w]["orig"]
+    await xm.add_file("y.mp4", Path(part(os.path.join(D, "fast.mp4"))), w)
+    assert not keep_.exists() and not m.index[w].get("sync")
+    xm.remove(n_)
+    assert list(M.ORIGINALS.iterdir()) == []
+    xm.start_sync([c, w])
+    await m.task
+    assert m.index[c].get("sync") and not m.index[w].get("sync") and m.progress["log"][-1] == "1 of 2 lined up.", m.progress["log"]
+    # Plex's token isn't in anything anybody sees, or on the command line of what listens
+    argv, spawn = [], asyncio.create_subprocess_exec
+
+    async def spy(*a, **kw):
+        argv.append(a)
+        return await spawn(*a, **kw)
+    asyncio.create_subprocess_exec = spy
+    await xm._listen("http://127.0.0.1:9/x?X-Plex-Token=SECRET", str(came[c]))
+    asyncio.create_subprocess_exec = spawn
+    assert argv and "SECRET" not in str(argv)
+    xm._rescan.cancel()
+    print("lined up with your copy: OK")
+
+
 async def main():
     check_songs()
     await check_plex()
@@ -958,6 +1107,7 @@ async def main():
     await check_several(app)
     await check_folders()
     await check_own_videos()
+    await check_sync()
     await check_channel()
     await check_stream()
     check_looks()
