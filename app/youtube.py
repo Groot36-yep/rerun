@@ -141,6 +141,15 @@ def details(url: str) -> dict | None:
         return None
 
 
+def posted(url: str) -> dict:
+    """What a video is and when it was posted: {"id", "title", "uploader", "date" ("20191224"), "duration"}."""
+    import yt_dlp
+    with yt_dlp.YoutubeDL(_opts(noplaylist=True, ignore_no_formats_error=True)) as y:
+        d = y.extract_info(url, download=False) or {}
+    return {"id": d.get("id") or "", "title": d.get("title") or "", "uploader": d.get("uploader") or "", "date": d.get("upload_date") or "",
+            "duration": float(d.get("duration") or 0)}
+
+
 def expand(url: str, limit: int = 200) -> list[dict]:
     """The videos behind a link: one for a video, all of them for a playlist or channel."""
     import yt_dlp
@@ -154,8 +163,9 @@ def expand(url: str, limit: int = 200) -> list[dict]:
 
 
 def download(url: str, folder: str, name: str, ffmpeg: str, on_progress=None, stop=lambda: False,
-             max_height: int = MAX_HEIGHT) -> tuple[str, dict]:
-    """Download one video as an mp4 (at most max_height lines), to folder/name.mp4. Returns (file, its info)."""
+             max_height: int = MAX_HEIGHT, part: tuple[float, float] | None = None) -> tuple[str, dict]:
+    """Download one video as an mp4 (at most max_height lines), to folder/name.mp4. Returns (file, its info). `part`: just
+    that much of it, (from, to) in seconds, so five minutes of a ten-hour video isn't ten hours of download."""
     import yt_dlp
     os.makedirs(folder, exist_ok=True)
 
@@ -179,7 +189,8 @@ def download(url: str, folder: str, name: str, ffmpeg: str, on_progress=None, st
         opts = _opts(logger=quiet, progress_hooks=[hook], noplaylist=True, merge_output_format="mp4", format=fmt,
                      outtmpl=os.path.join(folder, name + ".%(ext)s"), overwrites=n == 0,
                      # asked for in pieces, a long video isn't cut off partway as often
-                     http_chunk_size=10 * 1024 * 1024, retries=5, fragment_retries=10)
+                     http_chunk_size=10 * 1024 * 1024, retries=5, fragment_retries=10,
+                     **({"download_ranges": yt_dlp.utils.download_range_func(None, [part])} if part else {}))
         if clients:
             opts["extractor_args"] = {"youtube": {"player_client": clients}}
         if ffmpeg and os.path.dirname(ffmpeg):

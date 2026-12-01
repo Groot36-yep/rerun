@@ -33,7 +33,7 @@ from .archive import OWN as OWN_COMMERCIALS
 from .guide import logo_url as plex_logo_url, tuner_id
 from .store import DATA_DIR
 from .channels import (
-    BREAK_STYLES, HOLIDAY_CHANNEL_NAMES, channel_from_suggestion, describe_content, library_networks,
+    BREAK_STYLES, HOLIDAY_CHANNEL_NAMES, XMAS_MUSIC, channel_from_suggestion, describe_content, library_networks,
     network_logo, network_rules, next_free_number, normalize_channel, suggest, sync_auto,
 )
 from .images import VERSION as LOGO_V
@@ -839,9 +839,9 @@ async def holidays(app=Depends(signed_in)):
     for key, p in seasons.PRESETS.items():
         conf = conf_all.get(key) or seasons.DEFAULT_HOLIDAYS[key]
         found = seasons.matches(app.catalog, key, conf)
-        ch = next((c for c in app.cfg.data["channels"] if c.get("season") == key), None)
+        ch = next((c for c in app.cfg.data["channels"] if c.get("season") == key and c.get("auto_key") != XMAS_MUSIC), None)
         mine = [{"id": c["id"], "name": c["name"], "number": c["number"], "kind": _holiday_kind(c)}
-                for c in app.cfg.data["channels"] if c.get("season") == key]
+                for c in app.cfg.data["channels"] if c.get("season") == key and c.get("auto_key") != XMAS_MUSIC]
         samples = sorted({app.catalog.items[e]["title"] for e in list(found["episodes"])[:40] if e in app.catalog.items})
         samples += sorted(app.catalog.movies[m]["title"] for m in list(found["movies"])[:10])
         out.append({
@@ -893,7 +893,7 @@ async def holiday_channel(key: str, body: dict | None = None, app=Depends(signed
     if kind not in ("tv", "movies", "both"):
         raise HTTPException(400, "kind is tv, movies or both")
     d = app.cfg.data
-    existing = next((c for c in d["channels"] if c.get("season") == key and _holiday_kind(c) == kind), None)
+    existing = next((c for c in d["channels"] if c.get("season") == key and c.get("auto_key") != XMAS_MUSIC and _holiday_kind(c) == kind), None)
     if existing:
         return {"ok": True, "channel": existing["id"], "number": existing["number"]}
     p = seasons.PRESETS[key]
@@ -1303,10 +1303,113 @@ async def christmas(app=Depends(signed_in)):
     ess = xmas.essentials(app.catalog)
     chans = [{"id": c["id"], "name": c["name"], "number": c["number"], "style": channels_mod.christmas_style(c),
               "xlook": c.get("xlook", True)}
-             for c in app.cfg.data["channels"] if c.get("season") == "christmas" and not c.get("plan")]
+             for c in app.cfg.data["channels"] if c.get("season") == "christmas" and not c.get("plan") and c.get("auto_key") != XMAS_MUSIC]
     return {"essentials": ess, "have": sum(1 for e in ess if e["have"]), "total": len(ess), "channels": chans,
             "has_story": bool(xmas.christmas_story(app.catalog)),
             "dayparts": [{"from": a % 24, "to": b % 24, "name": n} for a, b, n, _m in xmas.DAYPARTS]}
+
+
+# ---- the Christmas music channel (xmasmusic.py) -----------------------------------------------
+
+@router.get("/christmas/music")
+async def xmas_music(app=Depends(signed_in)):
+    ch = next((c for c in app.cfg.data["channels"] if c.get("auto_key") == XMAS_MUSIC), None)
+    n = sum(1 for v in app.catalog.all_music_videos() if "christmas" in (v.get("tags") or []))
+    return {**await asyncio.to_thread(app.xmas_music.summary), "channel": {"number": ch["number"], "id": ch["id"]} if ch else None, "ready": n}
+
+
+@router.get("/christmas/music/playlists")
+async def xmas_music_playlists(app=Depends(signed_in)):
+    try:
+        return {"playlists": await app.xmas_music.playlists()}
+    except Exception as e:
+        raise HTTPException(502, f"Plex didn't answer: {e}")
+
+
+@router.post("/christmas/music/look")
+async def xmas_music_look(body: dict, app=Depends(signed_in)):
+    try:
+        app.xmas_music.start(str(body.get("playlist") or ""), str(body.get("title") or "")[:120])
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@router.post("/christmas/music/download")
+async def xmas_music_download(body: dict, app=Depends(signed_in)):
+    try:
+        mine = app.xmas_music.mine()
+        gb = min(max(float(body.get("budget_gb") or 5), 0.2), 200)
+        app.music.start_download([k for k in map(str, body.get("keys") or []) if k in mine], int(gb * 1e9))
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@router.post("/christmas/music/fireside")
+async def xmas_music_fireside(body: dict, app=Depends(signed_in)):
+    try:
+        app.xmas_music.start_fireside([str(k) for k in body.get("keys") or []])
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@router.get("/christmas/music/behind")
+async def xmas_music_behind(app=Depends(signed_in)):
+    return await asyncio.to_thread(app.xmas_music.behind)
+
+
+@router.post("/christmas/music/behind")
+async def xmas_music_behind_add(body: dict, app=Depends(signed_in)):
+    """A real artist's video to go behind the songs (from before there was AI video, unless you say you don't mind)."""
+    try:
+        app.xmas_music.start_background(str(body.get("url") or ""), bool(body.get("newer")))
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@router.put("/christmas/music/behind/{name}")
+async def xmas_music_behind_set(name: str, body: dict, app=Depends(signed_in)):
+    b = app.xmas_music.behind()
+    if name not in [x["key"] for x in b["built_in"]] + [x["id"] for x in b["yours"]]:
+        raise HTTPException(404, "No such background")
+    app.xmas_music.set_scene(name, bool(body.get("on")))
+    return {"ok": True}
+
+
+@router.delete("/christmas/music/behind/{name}")
+async def xmas_music_behind_remove(name: str, app=Depends(signed_in)):
+    try:
+        app.xmas_music.remove_background(name)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    return {"ok": True}
+
+
+@router.post("/christmas/music/off")
+async def xmas_music_off(body: dict, app=Depends(signed_in)):
+    mine = app.xmas_music.mine()
+    app.music.set_off([k for k in map(str, body.get("keys") or []) if k in mine], bool(body.get("off", True)))
+    return {"ok": True}
+
+
+@router.post("/christmas/music/channel")
+async def xmas_music_channel(app=Depends(signed_in)):
+    """Make the channel, or say which one it is."""
+    d = app.cfg.data
+    ch = next((c for c in d["channels"] if c.get("auto_key") == XMAS_MUSIC), None)
+    if not ch:
+        sugg = next((s for s in _suggest(app) if s["key"] == XMAS_MUSIC), None)
+        if not sugg:
+            raise HTTPException(400, "It needs at least 8 songs first: download their videos, or play them by the fire")
+        ch = channel_from_suggestion(sugg, d["channels"], False)  # (no commercials over carols; turn them on if you like)
+        d["channels"].append(ch)
+        d["auto"]["dismissed"] = [k for k in d["auto"]["dismissed"] if k != XMAS_MUSIC]
+        app.cfg.save()
+        _build_soon(app, [ch])
+    return {"ok": True, "channel": ch["id"], "number": ch["number"]}
 
 
 @router.get("/catalog/search")

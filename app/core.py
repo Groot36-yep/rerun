@@ -93,7 +93,9 @@ class App:
         self.diag = Diagnostics()
         self.finder = Finder(self)
         from .music import MusicFinder
+        from .xmasmusic import XmasMusic
         self.music = MusicFinder(self)
+        self.xmas_music = XmasMusic(self)
         from .characters import Grabber
         self.characters = Grabber(self)
         from .plexload import PlexLoad

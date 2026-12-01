@@ -25,10 +25,12 @@ from PIL import Image, ImageFilter, ImageStat
 from . import images, quiet
 from .xmaskit import G, W, blank, ink, photos, pt, put
 from .xmasstyles import STYLES, countdown
+from .xmastunes import TUNES
 
 log = logging.getLogger("rerun.xmaslook")
 
 V = 4
+TV = 1              # goes up when the music channel's looks (xmastunes.py) are drawn differently
 LEN = 11.0          # seconds, start to finish
 FOLDER = images.BUG_DIR / "anim" / f"xmas{V}"
 KEEP = 250          # clips kept on disk (a few megabytes each); the ones not used for longest go first
@@ -37,7 +39,12 @@ DEFAULT = list(STYLES)
 
 def on(ch: dict) -> bool:
     """Whether a channel has this look: a Christmas channel of your own (25 Days has ABC Family's), unless it's off."""
-    return ch.get("season") == "christmas" and not ch.get("plan") and ch.get("xlook", True)
+    return ch.get("season") == "christmas" and not ch.get("plan") and ch.get("xlook", True) and not tuned(ch)
+
+
+def tuned(ch: dict) -> bool:
+    """The Christmas music channel: it says what's playing instead (xmastunes.py)."""
+    return (ch.get("auto_key") or (ch.get("quick") or {}).get("key")) == "music:christmas"
 
 
 def turns(cfg: dict | None) -> list[str]:
@@ -78,6 +85,19 @@ def spec(title: str, label: str, height: int, t: float, character: str | None = 
     return {"key": key, "style": style, "title": title, "label": label, "height": height, "t": t, "character": character if cv else None,
             "photo": str(pick) if pick else "", "src": src, "dur": dur, "len": length, "fps": 30,
             "W": round(W * height / 720) // 2 * 2, "G": round(G * height / 720) // 2 * 2,
+            "file": str(FOLDER / f"{key}.mp4"), "still": str(FOLDER / f"{key}.png")}
+
+
+def tune(song: dict, height: int, t: float, length: float, before: str = "", again: bool = False) -> dict:
+    """The clip that says what a song is: the same look at its start and its end, and not the one the song before had."""
+    title, by = song.get("title") or "", song.get("artist") or ""
+    names = list(TUNES)
+    style = choose(f"{by}|{title}", before, names)
+    length = round(length * 2) / 2
+    year = int(song.get("year") or 0)
+    key = hashlib.sha1(f"{V}:tune{TV}:{style}:{title}:{by}:{year}:{height}:{length}".encode()).hexdigest()[:18]
+    return {"key": key, "style": style, "title": title, "label": by, "year": year, "height": height, "t": t, "character": None, "photo": "",
+            "src": "", "dur": 0.0, "len": length, "fps": 30, "W": round(W * height / 720) // 2 * 2, "G": round(G * height / 720) // 2 * 2,
             "file": str(FOLDER / f"{key}.mp4"), "still": str(FOLDER / f"{key}.png")}
 
 
@@ -127,7 +147,8 @@ def render(sp: dict, ffmpeg: str) -> str:
             buf = io.BytesIO()
             got.save(buf, "PNG")
             job["picture"] = io.BytesIO(buf.getvalue())
-    style = STYLES[sp["style"]](job)
+    job["year"] = sp.get("year") or 0
+    style = {**STYLES, **TUNES}[sp["style"]](job)
     size = lambda im: im if im.size == (w, h) else im.resize((w, h), Image.LANCZOS)  # noqa: E731
     if sp.get("still"):
         _save(size(style.frame(style.tick(L * style.MID, L), L)), Path(sp["still"]))
@@ -258,12 +279,12 @@ def tidy():
 
 # ---- the corner --------------------------------------------------------------------------------
 
-def corner(height: int) -> str:
+def corner(height: int, second: str = "Channel") -> str:
     """The channel's own mark for the corner of the picture: its name, in see-through ink."""
-    f = FOLDER / f"corner-{height}.png"
+    f = FOLDER / f"corner-{height}{'' if second == 'Channel' else '-' + second}.png"
     if f.exists():
         return str(f)
-    a, b = (ink(x, 27, (255, 248, 230), rough=0.2) for x in ("Christmas", "Channel"))
+    a, b = (ink(x, 27, (255, 248, 230), rough=0.2) for x in ("Christmas", second))
     pad = 10
     im = blank(max(a.width, b.width) + pad * 2, a.height + 27 + pad * 2)
     put(im, a, pad, pad)

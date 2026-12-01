@@ -206,6 +206,25 @@ class PlexClient:
                 out.setdefault("p" + str(m.get("ratingKey")), []).append(title)
         return out
 
+    async def playlists(self) -> list[dict]:
+        """Your music playlists."""
+        mc = await self.get("/playlists", playlistType="audio")
+        return [{"id": str(p.get("ratingKey")), "title": p.get("title") or "", "count": int(p.get("leafCount") or 0)}
+                for p in mc.get("Metadata") or [] if p.get("ratingKey")]
+
+    async def playlist_items(self, playlist_id: str):
+        start = 0
+        while True:
+            mc = await self.get(f"/playlists/{playlist_id}/items",
+                                **{"X-Plex-Container-Start": start, "X-Plex-Container-Size": PAGE})
+            batch = mc.get("Metadata") or []
+            for m in batch:
+                yield m
+            start += len(batch)
+            total = mc.get("totalSize")
+            if not batch or (total is not None and start >= int(total)) or (total is None and len(batch) < PAGE):
+                break
+
     async def chapters(self, rating_key: str) -> list[float]:
         mc = await self.get(f"/library/metadata/{rating_key}", includeChapters=1)
         md = (mc.get("Metadata") or [{}])[0]

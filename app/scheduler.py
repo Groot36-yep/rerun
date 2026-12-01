@@ -25,7 +25,7 @@ from datetime import datetime
 from . import seasons
 from . import airtimes, archive
 from . import lineups, mtv, xmas, xmasdata, xmasjudge
-from .channels import christmas_style, content_signature, filler_pool, network_key, resolve
+from .channels import XMAS_MUSIC, christmas_style, content_signature, filler_pool, network_key, resolve
 from .listen import break_place, norm as show_norm
 from .networks import family_for
 from .xmasdata import title_info
@@ -446,6 +446,8 @@ class Builder:
                 target = self.slot - max(150.0, min(MTV_BREAKS, self.per_half_hour or MTV_BREAKS) * self.slot / 1800)
                 # (a little over: what the videos leave has to come in under the limit, not just over it)
                 return self._mtv_media(prog["items"], target + 40)
+            if network_key(self.ch) == XMAS_MUSIC:  # (the same artist twice running sounds like a mistake)
+                return self._mtv_media(prog["items"], 1500)
             out, total, seen = [], 0.0, set()
             while total < target:
                 nid = self._peek("music", prog["items"], False)
@@ -901,7 +903,7 @@ class Builder:
         else:
             names = [f"{m.get('artist')} – {m.get('title')}" if m.get("artist") else m.get("title", "")
                      for m in media]
-            b.update(title="Music Videos", sub=", ".join(names[:3]) + ("…" if len(names) > 3 else ""),
+            b.update(title="Christmas Music" if network_key(self.ch) == XMAS_MUSIC else "Music Videos", sub=", ".join(names[:3]) + ("…" if len(names) > 3 else ""),
                      desc="\n".join(names), cats=["Music"])
         return b
 
@@ -1502,15 +1504,16 @@ class Schedules:
                 log.exception("Could not rebuild the schedule for %s", ch.get("name"))
 
     async def replan_mtv(self):
-        """After a library scan: MTV is planned again (from the end of what's on) when it has videos or filler
+        """After a library scan: MTV (and the Christmas music channel) is planned again (from the end of what's on) when it has videos or filler
         it didn't have, rather than three days later when the plan runs out. Other channels are left alone."""
         now = time.time()
         for ch in list(self.app.cfg.data["channels"]):
-            if not (mtv.is_mtv(network_key(ch)) and ch.get("enabled", True)):
+            if not ((mtv.is_mtv(network_key(ch)) or network_key(ch) == XMAS_MUSIC) and ch.get("enabled", True)):
                 continue
             p = self.get(ch["id"])
             cat = self.app.catalog
-            has = [sorted(v["id"] for v in cat.all_music_videos()),
+            has = [sorted(v["id"] for v in cat.all_music_videos()
+                          if ("christmas" in (v.get("tags") or [])) == (network_key(ch) == XMAS_MUSIC)),
                    sorted(f["id"] for f in cat.all_filler() if "mtv" in (f.get("tags") or []) and not f.get("dup"))]
             lib = hashlib.sha1(repr(has).encode()).hexdigest()[:16]
             if p.state.get("library") == lib:

@@ -233,6 +233,8 @@ def safe(s: str, n: int = 80) -> str:
 
 
 def file_for(song: dict, vid: str):
+    if song.get("xmas"):  # a folder of its own: what's in it plays on the Christmas music channel, and nowhere else
+        return OWN / "Christmas" / f"{safe(song['artist'], 60)} - {safe(song['title'])} [{re.sub(r'[^A-Za-z0-9_-]', '', vid)}].mp4"
     return OWN / str(song["year"]) / f"{safe(song['artist'], 60)} - {safe(song['title'])} [{re.sub(r'[^A-Za-z0-9_-]', '', vid)}].mp4"
 
 
@@ -272,27 +274,29 @@ class MusicFinder:
         return bool(rec.get("file")) and os.path.isfile(OWN / rec["file"])
 
     def summary(self) -> dict:
+        """What was found for the songs in your music library. (The Christmas playlist's are xmasmusic.py's.)"""
+        mine = {k: r for k, r in self.index.items() if not r.get("xmas")}
         found = [{"key": k, **{f: r.get(f) for f in ("artist", "title", "album", "year", "pop")}, "have": self.have(r),
                   "video": {f: (r.get("vid") or {}).get(f) for f in ("id", "url", "title", "uploader", "duration", "views")},
                   "off": bool(r.get("off")), "why": r.get("why", "")}
-                 for k, r in self.index.items() if r.get("vid")]
+                 for k, r in mine.items() if r.get("vid")]
         found.sort(key=lambda x: (-(x["pop"] or 0), x["artist"].lower(), x["title"].lower()))
         have = [x for x in found if x["have"]]
         size = 0
-        for r in self.index.values():
+        for r in mine.values():
             try:
                 size += os.path.getsize(OWN / r["file"]) if r.get("file") else 0
             except OSError:
                 pass
         missing: dict[str, int] = {}
-        for r in self.index.values():
+        for r in mine.values():
             if not r.get("vid"):
                 missing[r.get("why") or "?"] = missing.get(r.get("why") or "?", 0) + 1
         try:
             free = shutil.disk_usage(DATA_DIR).free
         except OSError:
             free = 0
-        return {"found": found, "have": len(have), "bytes": size, "free": free, "looked": len(self.index),
+        return {"found": found, "have": len(have), "bytes": size, "free": free, "looked": len(mine),
                 "missing": sorted(missing.items(), key=lambda kv: -kv[1])[:8], "progress": self.progress}
 
     def set_off(self, keys: list[str], off: bool):
@@ -356,11 +360,26 @@ class MusicFinder:
             raise ValueError("The YouTube downloader isn't installed. Run “rerun update” on the server.")
         self._begin(self._look, str(section), eras, max(1, min(int(most), 1000)))
 
-    async def _look(self, section: str, eras: list[str], most: int):
+    async def search(self, s: dict) -> tuple[dict | None, str]:
+        """A song's real video on YouTube, or (None, why not)."""
         from . import youtube
+
+        def look(r):
+            return youtube.details(r["url"])
+        results = await asyncio.to_thread(youtube.search, f"{s['artist']} {s['title']} official music video", 8)
+        vid, why = await asyncio.to_thread(pick, s, results, look)
+        if not vid and why not in ("nothing by that name", "doesn't say it's the video"):  # asked another way
+            await asyncio.sleep(EVERY)
+            results = await asyncio.to_thread(youtube.search, f"{s['artist']} - {s['title']} video vevo", 8)
+            vid, why2 = await asyncio.to_thread(pick, s, results, look)
+            why = why2 if vid else why
+        return vid, why
+
+    async def _look(self, section: str, eras: list[str], most: int):
         songs = await self.songs(section)
         years = [ERAS[e] for e in eras]
-        wanted = {k: s for k, s in songs.items() if any(a <= s["year"] <= b for a, b in years)}
+        wanted = {k: s for k, s in songs.items() if any(a <= s["year"] <= b for a, b in years)
+                  and not (self.index.get(k) or {}).get("xmas")}  # (those are on the Christmas channel)
         undated = sum(1 for s in songs.values() if not s["year"])
         # the best known first: those are the ones that had videos. What you play most breaks ties.
         order = sorted((k for k in wanted if (self.index.get(k) or {}).get("v") != V),
@@ -369,22 +388,13 @@ class MusicFinder:
                                   "left": sum(1 for k in wanted if (self.index.get(k) or {}).get("v") != V)}
         self.progress["total"] = len(order)
         found = failed = 0
-
-        def look(r):
-            return youtube.details(r["url"])
         for n, k in enumerate(order):
             if self.stop:
                 break
             s = wanted[k]
             self.progress.update(done=n, step=f"Looking for {s['artist']} – {s['title']} ({found} found so far)")
             try:
-                results = await asyncio.to_thread(youtube.search, f"{s['artist']} {s['title']} official music video", 8)
-                vid, why = await asyncio.to_thread(pick, s, results, look)
-                if not vid and why not in ("nothing by that name", "doesn't say it's the video"):  # asked another way
-                    await asyncio.sleep(EVERY)
-                    results = await asyncio.to_thread(youtube.search, f"{s['artist']} - {s['title']} video vevo", 8)
-                    vid, why2 = await asyncio.to_thread(pick, s, results, look)
-                    why = why2 if vid else why
+                vid, why = await self.search(s)
                 failed = 0
             except Exception as e:
                 failed += 1
@@ -454,6 +464,12 @@ class MusicFinder:
         shutil.rmtree(OWN / "_new", ignore_errors=True)
         self.progress["done"] = self.progress["total"]
         self._note(f"Downloaded {got} music videos ({used / 1e9:.1f} GB).")
+        for k in todo:  # what it played by the fire until now
+            if self.have(self.index[k]) and self.index[k].get("xmas"):
+                from .xmasmusic import fireside_file
+                f = fireside_file(self.index[k])
+                f.unlink(missing_ok=True)
+                f.with_name(f.name + ".mv.json").unlink(missing_ok=True)
         if got:
             self._register()
             while self.app.scanner.progress.get("running"):

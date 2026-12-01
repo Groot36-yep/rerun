@@ -64,6 +64,8 @@ CHANNEL_DEFAULTS = {
     "seed": 0,
 }
 
+XMAS_MUSIC = "music:christmas"  # the Christmas music channel (xmasmusic.py)
+
 BREAK_STYLES = ("chapters", "even", "end")
 _LOGO = re.compile(r"^(tmdb:/[A-Za-z0-9_.-]{1,100}|wiki:[\w .,'&+!()\-]{1,80})$")
 
@@ -129,6 +131,8 @@ def christmas_style(ch: dict) -> str:
     """Christmas channels get the 2000s treatment unless you've chosen "plain"."""
     if ch.get("plan"):
         return ""
+    if network_key(ch) == XMAS_MUSIC:  # songs: a day of dayparts and "24 Hours of" isn't for it
+        return ""
     if ch.get("style"):
         return "" if ch["style"] == "plain" else ch["style"]
     return "2000s" if ch.get("season") == "christmas" else ""
@@ -148,6 +152,8 @@ def content_signature(ch: dict, holidays: dict | None = None) -> str:
     blob = (json.dumps({k: ch.get(k) for k in keys}, sort_keys=True) + json.dumps(holidays or {}, sort_keys=True)
             + ",".join(sorted(hidden_filler)) + "|" + ",".join(sorted(show_pieces)) + f"|v{SCHEDULE_VERSION}")
     from . import mtv
+    if network_key(ch) == XMAS_MUSIC:
+        blob += "|xm1"
     if mtv.is_mtv(network_key(ch)):
         blob += f"|mtv{mtv.PLAN}"
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
@@ -212,7 +218,8 @@ def resolve(ch: dict, cat: Catalog, holidays: dict | None = None) -> list[dict]:
             elif media == "movies":
                 movies |= {m["id"] for m in cat.movies.values() if _match(rule, m)}
             elif media == "music_videos":
-                videos |= {v["id"] for v in cat.all_music_videos() if _match(rule, v)}
+                xmas = "christmas" in _lower(rule.get("tags"))  # Christmas songs are for the channel that asks for them
+                videos |= {v["id"] for v in cat.all_music_videos() if _match(rule, v) and (xmas or "christmas" not in _lower(v.get("tags")))}
     excluded = set(ch.get("exclude", []))
     programs = []
     for sid in sorted(shows - excluded):
@@ -434,6 +441,11 @@ def suggest(cat: Catalog, existing: list[dict], holidays: dict | None = None, mi
                 recommended=False)
 
     # 4. Music videos (an MTV-style channel).
+    xm = sum(1 for v in cat.all_music_videos() if "christmas" in _lower(v.get("tags")))
+    if xm >= 8:
+        add(XMAS_MUSIC, "Christmas Music", [{"type": "filter", "media": "music_videos", "tags": ["christmas"]}], "Holidays", HOLIDAY_START,
+            kind="music", season="christmas", slot=0, break_style="end", recommended=False, why=f"{xm} Christmas songs")
+    mv_count -= xm
     if mv_count:
         music_start = CATEGORIES["music"][1]
         add("music:all", "MTV" if "network:MTV" not in {s["key"] for s in out} | taken else "Music Videos",
@@ -441,7 +453,7 @@ def suggest(cat: Catalog, existing: list[dict], holidays: dict | None = None, mi
             why=f"{mv_count} music videos", break_style="end", logo="tmdb:" + TMDB_LOGOS["MTV"])
         for start, label in ((1980, "80s"), (1990, "90s"), (2000, "2000s")):
             r = {"type": "filter", "media": "music_videos", "year_from": start, "year_to": start + 9}
-            n = sum(1 for v in cat.all_music_videos() if _match(r, v))
+            n = sum(1 for v in cat.all_music_videos() if _match(r, v) and "christmas" not in _lower(v.get("tags")))
             if n >= 40:
                 add(f"music:{start}", f"{label} Videos", [r], "Music", music_start, kind="music",
                     why=f"{n} videos from the {label}", recommended=False, break_style="end")

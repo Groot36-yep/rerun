@@ -22,7 +22,7 @@ import secrets
 import tempfile
 import time
 
-from . import archive, images, looks, mtv, onair, seasons, trivia, xmaslook
+from . import archive, images, looks, mtv, onair, seasons, trivia, xmaslook, xmasmusic
 from .listen import break_place
 from .scheduler import airs_now, in_season
 from . import channels as channels_mod
@@ -454,6 +454,11 @@ class ChannelStream:
                 out["logo"] = await asyncio.to_thread(xmaslook.corner, H)
             except Exception as e:
                 log.info("No Christmas mark (%s)", e.__class__.__name__)
+        elif xmaslook.tuned(ch) and s.get("screen_bug", True):
+            try:
+                out["logo"] = await asyncio.to_thread(xmaslook.corner, H, "Music")
+            except Exception as e:
+                log.info("No Christmas music mark (%s)", e.__class__.__name__)
         elif s.get("screen_bug", True) and net:
             year = self._year(item)
             try:
@@ -478,6 +483,10 @@ class ChannelStream:
             return out or None
         rel_end = end - self.cursor - 1
         banners, anims = [], []
+        if xmaslook.tuned(ch):  # the Christmas music channel: what's playing, and nothing else over the song
+            if mtv.is_video(song) and ch.get("xlook", True):
+                await self._tunes(out, p, item, song, H, end)
+            return out or None
         if xm:
             specs = []
             for g in onair.plan(p, idx, item, block, s, block.get("title", "")):
@@ -610,6 +619,54 @@ class ChannelStream:
             return None
         H = RESOLUTIONS.get(app.cfg.data["stream"].get("resolution"), RESOLUTIONS["720p"])[1]
         return await asyncio.to_thread(images.station_id, raw, H, caption)
+
+    async def _tunes(self, out: dict, p, item: dict, song: dict, H: int, end: float):
+        """What's playing on the Christmas music channel, said as it starts and again before it's over. Like "Up next", each is
+        a clip made beforehand; the piece is cut off before one, so there's time to make it."""
+        app = self.mgr.app
+        at = float(item.get("in") or 0) + self.cursor - item["s"]       # how far into the song this piece starts
+        length = float(song.get("dur") or item["e"] - item["s"])
+        i = p.index_at(item["s"] + 0.01) or 0
+        was = next((x for x in reversed(p.items[:i]) if x.get("k") == "c"), None)
+        was = app.catalog.items.get((was or {}).get("m") or "") or {}
+        before = f"{was.get('artist') or ''}|{was.get('title') or ''}" if was else ""
+        anims, banners = [], []
+        ff, patience = self.mgr.ffmpeg.ffmpeg, getattr(self, "patience", XMAS_WAIT)
+        specs = []
+        for a, b in xmasmusic.windows(length):
+            if a - at < 0.4 or b - at > end - self.cursor:  # not in this piece, or not all of it
+                continue
+            try:
+                specs.append((xmaslook.tune(song, H, item["s"], b - a, before), a - at))
+            except Exception as e:
+                log.info("Can't say what's playing (%s)", e.__class__.__name__)
+        for sp, _ in specs:
+            xmaslook.prepare(sp, ff)
+        if not hasattr(self, "patience"):  # the next songs' too: theirs come up a few seconds in, too soon to wait till then
+            last, n = song, 0
+            for x in p.items[i + 1:i + 8]:
+                nxt = app.catalog.items.get(x.get("m") or "") or {}
+                if x.get("k") != "c" or not mtv.is_video(nxt):
+                    continue
+                for a, b in xmasmusic.windows(float(nxt.get("dur") or x["e"] - x["s"]))[:1]:
+                    xmaslook.prepare(xmaslook.tune(nxt, H, x["s"], b - a, f"{last.get('artist') or ''}|{last.get('title') or ''}"), ff)
+                last, n = nxt, n + 1
+                if n == 2:
+                    break
+        until = time.monotonic() + patience
+        for sp, t0 in specs:
+            far = t0 > SPLIT_BEFORE + 2 and not hasattr(self, "patience")
+            try:
+                if far or await xmaslook.wait(sp, ff, max(0.0, until - time.monotonic())):
+                    anims.append(xmaslook.anim(sp, t0))
+                elif xmaslook.still_file(sp):
+                    banners.append({"file": xmaslook.still_file(sp), "art": None, "t0": t0, "t1": t0 + sp["len"], "motion": "rise", "place": "edge"})
+            except Exception as e:
+                log.info("Can't say what's playing (%s)", e.__class__.__name__)
+        if banners:
+            out["banners"] = banners
+        if anims:
+            out["anims"] = anims
 
     def _year(self, item: dict):
         """The year an episode first aired (or a movie came out), for the logo of that era."""

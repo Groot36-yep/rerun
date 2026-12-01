@@ -164,7 +164,7 @@ def check(app, year: int, now: float | None = None) -> dict:
         for r in silent[:40]:
             say("warn", f"{r['show'] + ': ' if r['show'] else ''}{r['title']}: {ears.note(r['id'])[1]}. Is it the right file?")
     for c in cfg["channels"]:
-        if c.get("season") != "christmas" or c.get("plan") or not c.get("enabled", True):
+        if c.get("season") != "christmas" or c.get("plan") or c.get("auto_key") == "music:christmas" or not c.get("enabled", True):
             continue
         if any(r.get("type") != "holiday" for r in c.get("rules", [])):
             say("ok", f"Channel {c['number']} {c['name']} also plays shows you picked yourself, so it isn't judged.")
