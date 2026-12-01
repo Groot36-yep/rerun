@@ -245,7 +245,8 @@ async def check_behind(app):
     asked, when = [], {"date": "20191201", "duration": 3600.0}
     youtube.posted = lambda url: {"id": url[-11:], "title": "Cozy", "uploader": "Somebody", **when}
 
-    def download(url, folder, name, ff, p, stop, height, part=None):
+    def download(url, folder, name, ff, p, stop, height, part=None, sound=True):
+        assert not sound, "the music in it is downloaded for nothing"
         asked.append((url, height, part))
         os.makedirs(folder, exist_ok=True)
         f = os.path.join(folder, name + ".mp4")

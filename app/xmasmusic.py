@@ -420,7 +420,7 @@ class XmasMusic:
         new = SCENES / "_new"
         try:
             path, _i = await asyncio.to_thread(youtube.download, url, str(new), vid, self.app.ffmpeg.ffmpeg, None, lambda: m.stop, 720,
-                                               (SKIP, SKIP + TAKE) if long_ else None)
+                                               (SKIP, SKIP + TAKE) if long_ else None, False)
             at(2, f"Getting {info['title'][:60]} ready")
             OWN_SCENES.mkdir(parents=True, exist_ok=True)
             tmp = OWN_SCENES / f".{vid}.part.mp4"

@@ -163,7 +163,7 @@ def expand(url: str, limit: int = 200) -> list[dict]:
 
 
 def download(url: str, folder: str, name: str, ffmpeg: str, on_progress=None, stop=lambda: False,
-             max_height: int = MAX_HEIGHT, part: tuple[float, float] | None = None) -> tuple[str, dict]:
+             max_height: int = MAX_HEIGHT, part: tuple[float, float] | None = None, sound: bool = True) -> tuple[str, dict]:
     """Download one video as an mp4 (at most max_height lines), to folder/name.mp4. Returns (file, its info). `part`: just
     that much of it, (from, to) in seconds, so five minutes of a ten-hour video isn't ten hours of download."""
     import yt_dlp
@@ -181,6 +181,8 @@ def download(url: str, folder: str, name: str, ffmpeg: str, on_progress=None, st
     h = max_height
     fmt = (f"bv*[height<={h}][vcodec!^=av01]+ba/b[height<={h}][vcodec!^=av01]/"
            f"bv*[height<={h}]+ba/b[height<={h}]/bv*+ba/b")
+    if not sound:  # just the picture, where it comes by itself
+        fmt = f"bv[height<={h}][vcodec!^=av01]/bv[height<={h}]/" + fmt
     last: Exception | None = None
     for n, (clients, _why) in enumerate(ATTEMPTS):
         if n and stop():
