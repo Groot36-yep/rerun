@@ -38,6 +38,7 @@ from .channels import (
 )
 from .images import VERSION as LOGO_V
 from .logos_table import TMDB_LOGOS, WIKIPEDIA_ARTICLES
+from .listen import available as listen_available
 from .networks import CATEGORIES, HOLIDAY_START, family_for
 from .folders import VIDEO_EXT
 from .ffmpeg import RESOLUTIONS
@@ -980,7 +981,32 @@ async def christmas_titles(app=Depends(signed_in)):
     """Everything that might be Christmas, why, and what you said."""
     rows = seasons.review(app.catalog, app.cfg.data["holidays"].get("christmas") or {})
     rows.sort(key=lambda r: (r["movie"], r["show"].lower(), r["title"].lower()))
-    return {"titles": rows}
+    for r in rows:
+        r["ear"], r["ear_note"] = app.ears.note(r["id"])
+    return {"titles": rows, "ears": _ears(app)}
+
+
+def _ears(app) -> dict:
+    return {"available": listen_available(), "left": len(app.ears.todo()), "total": len(app.ears.titles()),
+            "progress": app.ears.progress}
+
+
+@router.get("/christmas/listen")
+async def christmas_ears(app=Depends(signed_in)):
+    return _ears(app)
+
+
+@router.post("/christmas/listen")
+async def christmas_listen(body: dict | None = None, app=Depends(signed_in)):
+    """Listen to the Christmas titles not heard yet; {"stop": true} stops."""
+    if (body or {}).get("stop"):
+        app.ears.stop = True
+    else:
+        try:
+            app.ears.start()
+        except RuntimeError as e:
+            raise HTTPException(400, str(e))
+    return _ears(app)
 
 
 @router.put("/christmas/titles/{item}")

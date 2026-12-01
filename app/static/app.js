@@ -1319,6 +1319,28 @@ function xmasCheck(year) {
 
 function xmasTitles() {
   const box = h("section", { class: "panel" });
+  let timer = null;
+  const ears = (e) => {
+    const p = e.progress;
+    const go = async (body) => { try { await api("POST", "/api/christmas/listen", body); load(); } catch (x) { toast(x.message, true); } };
+    if (p.running) {
+      clearTimeout(timer);
+      timer = later(async () => {
+        try { const n = await api("GET", "/api/christmas/listen"); if (!n.progress.running) { load(); return; } const now = box.querySelector(".xears"); if (now) now.replaceWith(ears(n)); } catch (x) { /* the next look will do */ }
+      }, 3000);
+    }
+    return h("div", { class: "subpanel xears" },
+      h("h3", null, "Is each file what its name says?"),
+      h("p", { class: "hint" }, "A file can have a Christmas name and something else inside. Rerun can listen to short pieces of each one for “Merry Christmas”, Santa and so on, and point out any where it never hears Christmas. It only listens while nobody's watching, nothing leaves the server, and nothing is taken off by ear: you decide."),
+      !e.available ? h("p", { class: "hint" }, "The listening part isn't installed. Run rerun update to add it.")
+        : p.running ? [
+          h("div", { class: "progress" + (p.paused || !p.total ? " indeterminate" : "") }, h("div", { style: { width: p.total && !p.paused ? `${Math.round((100 * p.done) / p.total)}%` : "" } })),
+          h("p", { class: "hint" }, p.paused ? p.step : `${p.done} of ${p.total} · ${p.step}`),
+          h("button", { class: "btn small", onclick: () => go({ stop: true }) }, "Stop")]
+        : [p.error ? h("p", { class: "error" }, p.error) : null,
+          e.left ? h("button", { class: "btn small primary", onclick: () => go({}) }, `Listen to them · ${e.left} to go`)
+            : h("p", { class: "hint" }, `All ${e.total} have been listened to.`)]);
+  };
   const load = async () => {
     let r;
     try { r = await api("GET", "/api/christmas/titles"); } catch (x) { fill(box, h("p", { class: "error" }, x.message)); return; }
@@ -1328,19 +1350,24 @@ function xmasTitles() {
     };
     const row = (t) => h("li", null,
       h("div", null, h("b", null, t.movie ? t.title : `${t.show}: ${t.title}`), t.movie && t.year ? ` (${t.year})` : "",
-        h("span", { class: "muted" }, ` · ${t.said ? `you said ${t.said === "yes" ? "it's Christmas" : "it isn't"}` : t.why}`)),
+        h("span", { class: "muted" }, ` · ${t.said ? `you said ${t.said === "yes" ? "it's Christmas" : "it isn't"}` : t.why}`),
+        t.ear ? h("span", { class: t.ear === "unheard" ? "xear bad" : "xear" }, t.ear_note) : null),
       h("div", { class: "row" },
         t.said ? h("button", { class: "btn small quiet", onclick: () => say(t, "") }, "Undo") : null,
+        t.in && t.ear === "unheard" && !t.said ? h("button", { class: "btn small", onclick: () => say(t, "yes") }, "It's right") : null,
         t.in ? h("button", { class: "btn small", onclick: () => say(t, "no") }, "Not Christmas")
           : h("button", { class: "btn small primary", onclick: () => say(t, "yes") }, "It's Christmas")));
     const list = (k, name, rows, isOpen) => rows.length ? h("details", { class: "subpanel", "data-k": k, open: open.size ? open.has(k) : isOpen },
       h("summary", null, `${name} · ${rows.length}`), h("ul", { class: "xmas-titles" }, rows.map(row))) : null;
     const T = r.titles;
     const doubt = T.filter((t) => !t.in && !t.said);
+    const odd = T.filter((t) => t.in && t.ear === "unheard" && t.said !== "yes");
     fill(box,
       h("div", { class: "eyebrow" }, "What counts as Christmas"),
-      h("h2", null, doubt.length ? `${doubt.length} to decide` : "Nothing to decide"),
+      h("h2", null, doubt.length + odd.length ? `${doubt.length + odd.length} to decide` : "Nothing to decide"),
       h("p", { class: "lede" }, "Only titles that are clearly Christmas play on your Christmas channels. Ones with just a word in common (Santa Ana, the North Pole, a mention in passing) are kept off until you say. Your answers are remembered, and the guide is planned again right away."),
+      ears(r.ears),
+      list("odd", "Playing, but Christmas was never heard in it", odd, true),
       list("doubt", "Kept off: not sure", doubt, true),
       list("eps", "Playing: episodes", T.filter((t) => t.in && !t.movie), false),
       list("mov", "Playing: movies", T.filter((t) => t.in && t.movie), false),

@@ -498,6 +498,8 @@ th { font: 600 10.5px var(--caps); letter-spacing: .15em; text-transform: upperc
 .xcheck li.bad::before { content: "✕"; color: var(--rust); }
 .xmas-titles { list-style: none; margin: 6px 0 0; padding: 0; max-height: 460px; overflow: auto; }
 .xmas-titles li { display: flex; gap: 14px; align-items: center; justify-content: space-between; padding: 8px 6px 8px 0; border-bottom: 1px solid var(--rule); font-size: 14px; }
+.xear { display: block; font-size: 13px; color: var(--olive); }
+.xear.bad { color: var(--rust); }
 .xmas-titles .row { flex: none; margin: 0; }
 @media (max-width: 640px) { .xmas-titles li { flex-direction: column; align-items: flex-start; } }
 .finder-log { list-style: none; padding: 10px 14px; margin: 12px 0 0; background: var(--white); border: 1px solid var(--rule); border-radius: 6px; font-size: 13px; color: var(--ink-2); }

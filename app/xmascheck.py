@@ -150,6 +150,19 @@ def check(app, year: int, now: float | None = None) -> dict:
               f"{sum(1 for r in rows if r['in'] and r['movie'])} movies count as Christmas.")
     if maybe:
         say("warn", f"{len(maybe)} are doubtful, so they're kept off until you say. They're listed below.")
+    ears = getattr(app, "ears", None)
+    if ears:
+        on = [r for r in rows if r["in"]]
+        notes = {r["id"]: ears.note(r["id"])[0] for r in on}
+        silent = [r for r in on if notes[r["id"]] == "unheard" and r["said"] != "yes"]
+        n = sum(1 for v in notes.values() if v == "heard")
+        if n or silent:
+            say("ok", f"{n} of them were listened to, and Christmas is really heard in them.")
+        left = sum(1 for v in notes.values() if not v)
+        if left:
+            say("need", f"{left} haven't been listened to yet (“Listen to them” below), so only their names are checked.")
+        for r in silent[:40]:
+            say("warn", f"{r['show'] + ': ' if r['show'] else ''}{r['title']}: {ears.note(r['id'])[1]}. Is it the right file?")
     for c in cfg["channels"]:
         if c.get("season") != "christmas" or c.get("plan") or not c.get("enabled", True):
             continue

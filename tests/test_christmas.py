@@ -373,6 +373,119 @@ async def check_check():
     print("the check: OK")
 
 
+async def check_ears():
+    """Listening for what a file really is: pieces all through it, stopping as soon as it's sure."""
+    from app import listen, xmasears
+    says()
+    assert xmasears.words_in("Merry Christmas, Santa!") == ["merry", "christmas", "santa"]
+    assert not xmasears.words_in("We drove from Santa Monica to the coffee house. It was a present.")
+    for mins in (1, 5, 22, 48, 130):
+        at = xmasears.places(mins * 60)
+        assert at == sorted(set(at), key=at.index) and 1 <= len(at) <= 16, at
+        assert min(at) >= 0 and max(at) + 30 <= mins * 60 + 1, (mins, at)
+        if len(at) >= 8:
+            early = sorted(at[:4])
+            assert early[0] < mins * 60 * 0.35 and early[-1] > mins * 60 * 0.6, "the first few pieces should cover the show"
+    asked, waits, said, broken = [], [], {}, set()
+
+    class Fake(listen.Listener):
+        def _hear(self, f):
+            asked.append((f["id"], f["in"], f["dur"]))
+            if f["id"] in broken:
+                raise RuntimeError("no sound")
+            n = sum(1 for a in asked if a[0] == f["id"])
+            return said.get(f["id"], lambda n: "Merry Christmas everyone, says Santa.")(n)
+    listen.Listener, real, was_there = Fake, listen.Listener, listen.available
+    listen.available = lambda: True
+    try:
+        app = make_app(catalog(), [])
+        app.listener = SimpleNamespace(progress={"running": False})
+
+        async def wait(stop, waiting):
+            waits.append(1)
+        app.quiet = SimpleNamespace(wait=wait)
+        ears = app.ears = xmasears.Ears(app)
+        said["fre0"] = lambda n: "Could I have a coffee please."          # the wrong file
+        said["fre1"] = lambda n: "Nice tree." if n < 5 else "Merry Christmas"  # only said later on
+        said["fre2"] = lambda n: "I went to Santa Monica."
+        broken.add("fre3")
+        said["fre4"] = lambda n: "He's a merry old soul." if n == 2 else "Coffee, please."
+        said["fre5"] = lambda n: "Merry that." if n in (2, 9) else "Coffee."
+
+        async def run():
+            assert ears.start() and not ears.start(), "started twice"
+            await ears.task
+        titles = {x["id"] for x in ears.titles()}
+        assert {"fre0", "elf", "terrifier", "maybee0"} <= titles and "cars" not in titles, titles
+        await run()
+        assert not ears.progress["running"] and not ears.progress["error"], ears.progress
+        assert ears.note("elf")[0] == "heard" and "merry" in ears.note("elf")[1]
+        assert ears.note("fre0")[0] == "unheard" and "never heard" in ears.note("fre0")[1] and "8 minutes" in ears.note("fre0")[1]
+        assert ears.note("fre1")[0] == "heard" and ears.note("fre2")[0] == "unheard"
+        assert ears.note("fre4")[0] == "unheard" and "only one Christmas word (“merry”)" in ears.note("fre4")[1]
+        assert ears.note("fre5")[0] == "heard", "it adds up over the pieces"
+        assert ears.note("fre3") == ("", ""), "what couldn't be read isn't filed as heard"
+        assert sum(1 for a in asked if a[0] == "elf") == 1, "it stops once it's sure"
+        assert sum(1 for a in asked if a[0] == "fre0") == 16 and len(waits) == len(asked), "it makes way before every piece"
+        assert all(d <= 30 for _, _, d in asked)
+        # each file once; one that's been replaced, again
+        asked.clear()
+        broken.clear()
+        await run()
+        assert {a[0] for a in asked} == {"fre3"}, asked
+        app.catalog.items["fre0"]["dur"] += 60
+        assert ears.note("fre0") == ("", "") and [x["id"] for x in ears.todo()] == ["fre0"]
+        said.pop("fre0")
+        await run()
+        assert ears.note("fre0")[0] == "heard"
+        # it's kept, and after a restart nothing is heard again
+        again = xmasears.Ears(app)
+        assert again.note("elf")[0] == "heard" and not again.todo()
+        # the check points out the wrong file, and stops when you say it's right
+        ch = xmas_ch()
+        app.cfg.data["channels"].append(ch)
+        now = time.time()
+        r = xmascheck.check(app, 2008, now)
+        assert any(x.startswith("Friends: Christmas 2: listened to 8 minutes") for x in lines(r, "warn")), lines(r, "warn")
+        n = sum(1 for t in seasons.matches(app.catalog, "christmas", {}).values() for i in t if ears.note(i)[0] == "heard")
+        assert n > 5 and f"{n} of them were listened to, and Christmas is really heard in them." in lines(r, "ok"), lines(r, "ok")
+        assert not any("haven't been listened to" in x for x in lines(r))
+        says(no=["elf"])
+        assert "elf" not in {x["id"] for x in ears.titles()}, "no need to hear what you've said isn't Christmas"
+        says(yes=["fre2"])
+        assert not any("Christmas 2" in x for x in lines(xmascheck.check(app, 2008, now), "warn"))
+        says()
+        ears.heard.pop("elf")
+        assert any(x.startswith("1 haven't been listened to") for x in lines(xmascheck.check(app, 2008, now), "need"))
+        # stopping part-way through a file doesn't file it as heard
+        said["elf"] = lambda n: setattr(ears, "stop", True) or "Nice weather."
+        await run()
+        assert ears.note("elf") == ("", ""), "part of it isn't all of it"
+        said.pop("elf")
+        # nothing can be heard at all: it says so rather than trying them all
+        ears.heard.clear()
+        broken.update(titles)
+        asked.clear()
+        await run()
+        assert "no sound" in ears.progress["error"] and len(asked) == 4, (ears.progress, len(asked))
+        app.listener.progress["running"] = True
+        try:
+            ears.start()
+            raise AssertionError("two models in memory at once")
+        except RuntimeError as e:
+            assert "listening to commercials" in str(e)
+        app.listener.progress["running"] = False
+        ears.progress["running"] = True
+        try:
+            real(app).start()
+            raise AssertionError("two models in memory at once (the other way round)")
+        except RuntimeError as e:
+            assert "Christmas episodes" in str(e)
+    finally:
+        listen.Listener, listen.available = real, was_there
+    print("listening: OK")
+
+
 def check_speed():
     cat = catalog()
     cat.shows["big"] = {**cat.shows["fr"], "id": "big", "collections": []}
@@ -393,6 +506,7 @@ async def main():
     await check_replan()
     await check_shelf()
     await check_check()
+    await check_ears()
     check_speed()
     print("ALL CHRISTMAS ACCURACY CHECKS PASSED")
 

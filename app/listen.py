@@ -313,6 +313,9 @@ class Listener:
             return False
         if not available():
             raise RuntimeError("The listening part isn't installed. Run 'rerun update' to add it.")
+        ears = getattr(self.app, "ears", None)
+        if ears and ears.progress["running"]:  # one model in memory is plenty
+            raise RuntimeError("Rerun is listening to the Christmas episodes. Let it finish (or stop it) first.")
         if ids:
             want = {str(i) for i in ids}
             todo = [f for f in self.clips() if f["id"] in want]

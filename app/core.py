@@ -102,6 +102,8 @@ class App:
         self.quiet = Quiet(self)
         from .listen import Listener
         self.listener = Listener(self)
+        from .xmasears import Ears
+        self.ears = Ears(self)
         from .picture import PictureCheck
         self.picture = PictureCheck(self)
         channels_mod.hidden_filler = set(self.cfg.data.get("hidden_filler") or [])
