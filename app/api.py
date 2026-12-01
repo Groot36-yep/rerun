@@ -11,6 +11,7 @@ import shutil
 import socket
 import httpx
 import re
+import secrets
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -1409,6 +1410,66 @@ async def xmas_music_behind_remove(name: str, app=Depends(signed_in)):
 async def xmas_music_off(body: dict, app=Depends(signed_in)):
     mine = app.xmas_music.mine()
     app.music.set_off([k for k in map(str, body.get("keys") or []) if k in mine], bool(body.get("off", True)))
+    return {"ok": True}
+
+
+@router.post("/christmas/music/video")
+async def xmas_music_video(body: dict, app=Depends(signed_in)):
+    """A link to a song's video, or links to new ones."""
+    try:
+        app.xmas_music.start_videos([str(x) for x in body.get("links") or []][:100], str(body.get("key") or ""))
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@router.post("/christmas/music/upload")
+async def xmas_music_upload(request: Request, name: str = "", key: str = "", app=Depends(signed_in)):
+    """A video file of your own. It's written straight to disk as it comes: it can be bigger than the memory there is."""
+    from . import music, xmasmusic
+    if os.path.splitext(name)[1].lower() not in xmasmusic.FILES:
+        raise HTTPException(400, "That isn't a video file Rerun can play. Use an MP4, MKV, WebM, MOV or AVI.")
+    size = int(request.headers.get("content-length") or 0)
+    if size > xmasmusic.BIGGEST:
+        raise HTTPException(400, "That file is too big (4 GB at most)")
+    up = music.OWN / "_up"
+    up.mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(up).free - size < music.KEEP_FREE:
+        raise HTTPException(400, "There isn't room for it: Rerun leaves 10 GB of the disk free")
+    part = up / f"{secrets.token_hex(8)}{os.path.splitext(name)[1].lower()}"
+    try:
+        n = 0
+        with open(part, "wb") as f:
+            async for chunk in request.stream():
+                n += len(chunk)
+                if n > xmasmusic.BIGGEST:
+                    raise HTTPException(400, "That file is too big (4 GB at most)")
+                await asyncio.to_thread(f.write, chunk)
+        try:
+            k = await app.xmas_music.add_file(name, part, key)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        r = app.music.index[k]
+        return {"ok": True, "key": k, "artist": r["artist"], "title": r["title"]}
+    finally:
+        part.unlink(missing_ok=True)
+
+
+@router.post("/christmas/music/rename")
+async def xmas_music_rename(body: dict, app=Depends(signed_in)):
+    try:
+        app.xmas_music.rename(str(body.get("key") or ""), str(body.get("artist") or ""), str(body.get("title") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@router.post("/christmas/music/remove")
+async def xmas_music_remove(body: dict, app=Depends(signed_in)):
+    try:
+        app.xmas_music.remove(str(body.get("key") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     return {"ok": True}
 
 

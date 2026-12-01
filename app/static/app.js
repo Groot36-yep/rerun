@@ -1294,7 +1294,7 @@ async function viewXmasMusic() {
   const v = shell("#/holidays");
   document.title = "Christmas music · Rerun";
   const base = "/api/christmas/music";
-  let d, b, lists = null, pick = "", gb = 10, link = "", kind = "All", show = "All", timer = 0, was = false;
+  let d, b, lists = null, pick = "", gb = 10, link = "", kind = "All", show = "All", timer = 0, was = false, edit = "", links = "", sending = null, scrolled = 0;
   const want = new Set();
   const status = h("div", { class: "xm-status", "aria-live": "polite" });
   const head = h("div"), one = h("section", { class: "panel xm-step" }), two = h("section", { class: "panel xm-step" }),
@@ -1325,11 +1325,15 @@ async function viewXmasMusic() {
   const tick = async () => {      // while it's working: just how far it's got, so nothing under your hand moves
     if (!v.isConnected) return;
     try { d = await api("GET", base); } catch { timer = setTimeout(tick, 4000); return; }
-    if (d.progress.running) { drawStatus(); timer = setTimeout(tick, 2000); } else load();
+    if (d.progress.running || sending) { drawStatus(); timer = setTimeout(tick, 2000); } else load();
   };
   const drawStatus = () => {
     const p = d.progress;
-    if (p.running) {
+    if (sending) {
+      const pct = sending.total ? Math.round(100 * sending.done / sending.total) : 0;
+      fill(status, h("div", { class: "xm-working" }, h("div", null, h("b", null, pct < 100 ? `Sending ${sending.name}` : `Checking ${sending.name}`), h("span", { class: "muted" }, ` ${pct}%`)), h("span"),
+        h("progress", { max: 100, value: pct })));
+    } else if (p.running) {
       was = true;
       fill(status, h("div", { class: "xm-working" },
         h("div", null, h("b", null, p.step || "Working…"), p.total ? h("span", { class: "muted" }, ` ${p.done} of ${p.total}`) : null),
@@ -1353,6 +1357,59 @@ async function viewXmasMusic() {
       if (await call("/behind", { urls }, "Getting them")) { want.clear(); draw(); }
     } }, want.size ? `Get ${plural(want.size, "background")}` : "Click the ones you like"),
     want.size ? h("button", { class: "btn", onclick: () => { want.clear(); drawThree(); } }, "Clear") : null);
+  };
+
+  // a file of your own, sent as it is: how far it's got is shown, since they're big
+  const send = (file, key) => new Promise((done) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", `${base}/upload?name=${encodeURIComponent(file.name)}&key=${encodeURIComponent(key || "")}`);
+    x.setRequestHeader("X-Rerun", "1");
+    x.upload.onprogress = (e) => { sending = { name: file.name, done: e.loaded, total: e.total }; drawStatus(); };
+    x.onload = () => { let j = null; try { j = JSON.parse(x.responseText); } catch { /* not JSON */ } done(x.status < 300 ? { ok: true, ...j } : { error: (j && (j.error || j.detail)) || "It couldn't be added" }); };
+    x.onerror = () => done({ error: "Can't reach Rerun. Is the server running?" });
+    x.send(file);
+  });
+  const sendAll = async (files, key) => {
+    let n = 0;
+    for (const f of files) {
+      sending = { name: f.name, done: 0, total: f.size };
+      drawStatus();
+      const r = await send(f, key);
+      if (r.ok) { n += 1; toast(`Added ${r.title}`); } else toast(`${f.name}: ${r.error}`, true);
+    }
+    sending = null;
+    if (n) edit = "";
+    await load();
+  };
+  const filer = (label, many, key) => {
+    const input = h("input", { type: "file", accept: "video/*,.mkv,.avi,.ts", multiple: many, hidden: true, onchange: (e) => sendAll([...e.target.files], key) });
+    return h("span", { class: "xm-file" }, h("button", { class: "btn", type: "button", disabled: !!sending, onclick: () => input.click() }, label), input);
+  };
+  const editor = (s) => {
+    const url = h("input", { type: "url", placeholder: "https://www.youtube.com/watch?v=…", "aria-label": `YouTube link for ${s.title}` });
+    const a = h("input", { type: "text", value: s.artist, "aria-label": "Artist" }), t = h("input", { type: "text", value: s.title, "aria-label": "Song" });
+    return h("div", { class: "xm-edit" },
+      h("form", { class: "xm-form", onsubmit: async (e) => { e.preventDefault(); if (url.value.trim() && await call("/video", { key: s.key, links: [url.value] }, "Getting it")) { edit = ""; draw(); } } },
+        url, h("button", { class: "btn primary", type: "submit", disabled: d.progress.running }, "Use this link"), filer("Use a file", false, s.key)),
+      s.own ? h("form", { class: "xm-form", onsubmit: async (e) => { e.preventDefault(); if (await call("/rename", { key: s.key, artist: a.value, title: t.value }, "Saved")) { edit = ""; draw(); } } },
+        a, t, h("button", { class: "btn", type: "submit" }, "Save the name")) : null,
+      s.have || s.video || s.own ? h("button", { class: "link xm-off", type: "button", disabled: d.progress.running, onclick: async () => {
+        if (!confirm(s.own ? `Take ${s.title} off the channel and delete its video?` : s.have ? `Delete the video of ${s.title}?` : `Don't use this video for ${s.title}?`)) return;
+        edit = ""; await call("/remove", { key: s.key }, "Removed");
+      } }, s.own ? "Remove this song" : "Remove its video") : null);
+  };
+  const adder = () => {
+    const box = h("textarea", { rows: 3, placeholder: "https://www.youtube.com/watch?v=…\nOne on each line. A YouTube playlist works too.", "aria-label": "YouTube links", oninput: (e) => { links = e.target.value; } });
+    box.value = links;
+    const panel = h("div", { class: "xm-add" },
+      h("h3", null, "Add videos yourself"),
+      h("p", { class: "hint" }, "For songs that aren't on the list. Name files like “Artist - Song.mp4”. You can drop them here."),
+      h("form", { onsubmit: async (e) => { e.preventDefault(); const l = links.split(/\s+/).filter(Boolean); if (l.length && await call("/video", { links: l }, "Getting them")) { links = ""; draw(); } } },
+        box, h("div", { class: "xm-form" }, h("button", { class: "btn primary", type: "submit", disabled: d.progress.running }, "Add these links"), filer("Add files", true, ""))));
+    panel.addEventListener("dragover", (e) => { e.preventDefault(); panel.classList.add("drop-on"); });
+    panel.addEventListener("dragleave", () => panel.classList.remove("drop-on"));
+    panel.addEventListener("drop", (e) => { e.preventDefault(); panel.classList.remove("drop-on"); if (!sending && e.dataTransfer.files.length) sendAll([...e.dataTransfer.files], ""); });
+    return panel;
   };
 
   const drawThree = () => {
@@ -1408,21 +1465,29 @@ async function viewXmasMusic() {
     const what = (s) => s.have ? ["Video ready", "ok"] : s.fireside ? ["Scene ready", "ok"] : s.video ? ["Video found", "new"] : s.can ? ["No video", ""] : ["No file in Plex", ""];
     const tabs = { All: S, "Video found": S.filter((s) => s.video && !s.have), "No video": S.filter((s) => !s.video && !s.have && !s.fireside), Ready: S.filter((s) => s.have || s.fireside) };
     if (!tabs[show]) show = "All";
-    two.hidden = !S.length;
-    if (S.length) {
-      fill(two, step(2, "Check what it found", "Nothing's downloaded until you say so. Untick any that are wrong."),
-        h("div", { class: "xm-chips", role: "group", "aria-label": "Show" }, Object.entries(tabs).map(([k, l]) => h("button", { class: "xm-chip" + (k === show ? " on" : ""), "aria-pressed": k === show ? "true" : "false",
-          onclick: () => { show = k; draw(); } }, `${k} ${l.length}`))),
-        h("div", { class: "xm-songs" }, tabs[show].map((s) => h("label", { class: "xm-song" + (s.off ? " off" : "") },
-          h("input", { type: "checkbox", checked: !s.off, disabled: busy, onchange: (e) => call("/off", { keys: [s.key], off: !e.target.checked }) }),
-          h("span", { class: "xm-name" }, h("b", null, s.title), h("span", { class: "muted" }, s.artist)),
-          s.video ? h("a", { href: s.video.url, target: "_blank", rel: "noreferrer" }, "Watch") : h("span"),
-          h("span", { class: "xm-tag " + what(s)[1], title: s.why || "" }, what(s)[0])))),
-        h("div", { class: "xm-form" },
-          select([["5", "Use up to 5 GB"], ["10", "Use up to 10 GB"], ["25", "Use up to 25 GB"]], String(gb), (x) => { gb = Number(x); }, { "aria-label": "Space to use" }),
-          h("button", { class: "btn primary", disabled: busy || !get.length, onclick: () => call("/download", { keys: get.map((s) => s.key), budget_gb: gb }, "Downloading") },
-            get.length ? `Download ${plural(get.length, "video")}` : "Nothing left to download")));
-    }
+    const row = (s) => {
+      const open = edit === s.key, b = h("div", { class: "xm-item" },
+        h("div", { class: "xm-song" + (s.off ? " off" : "") },
+          h("label", { class: "xm-pickme" }, h("input", { type: "checkbox", checked: !s.off, disabled: busy, "aria-label": `Use ${s.title}`, onchange: (e) => call("/off", { keys: [s.key], off: !e.target.checked }) }),
+            h("span", { class: "xm-name" }, h("b", null, s.title), h("span", { class: "muted" }, s.artist))),
+          s.video && !s.up ? h("a", { href: s.video.url, target: "_blank", rel: "noreferrer" }, "Watch") : h("span"),
+          h("button", { class: "btn small", "aria-expanded": open ? "true" : "false", onclick: () => { edit = open ? "" : s.key; draw(); } }, open ? "Close" : s.have || s.video ? "Change" : "Add video"),
+          h("span", { class: "xm-tag " + what(s)[1], title: s.why || "" }, what(s)[0])));
+      if (open) b.append(editor(s));
+      return b;
+    };
+    const ready2 = S.length ? "Nothing's downloaded until you say so. Untick any that are wrong, or give one a different video." : "Nothing yet. Choose your music above, or add videos yourself.";
+    fill(two, step(2, "Check what it found", ready2),
+      S.length ? h("div", { class: "xm-chips", role: "group", "aria-label": "Show" }, Object.entries(tabs).map(([k, l]) => h("button", { class: "xm-chip" + (k === show ? " on" : ""), "aria-pressed": k === show ? "true" : "false",
+        onclick: () => { show = k; draw(); } }, `${k} ${l.length}`))) : null,
+      S.length ? h("div", { class: "xm-songs" }, tabs[show].length ? tabs[show].map(row) : h("p", { class: "muted xm-none" }, "None of these.")) : null,
+      S.length ? h("div", { class: "xm-form" },
+        select([["5", "Use up to 5 GB"], ["10", "Use up to 10 GB"], ["25", "Use up to 25 GB"]], String(gb), (x) => { gb = Number(x); }, { "aria-label": "Space to use" }),
+        h("button", { class: "btn primary", disabled: busy || !get.length, onclick: () => call("/download", { keys: get.map((s) => s.key), budget_gb: gb }, "Downloading") },
+          get.length ? `Download ${plural(get.length, "video")}` : "Nothing left to download")) : null,
+      adder());
+    const list = two.querySelector(".xm-songs");
+    if (list) { list.scrollTop = scrolled; list.addEventListener("scroll", () => { scrolled = list.scrollTop; }); }
     drawThree();
     fill(four, step(4, "Put it on the air"),
       h("div", { class: "xm-air" },

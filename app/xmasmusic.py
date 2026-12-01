@@ -51,6 +51,24 @@ def folder_of(path: str) -> str:
     return ""
 
 
+_LIST = re.compile(r"https://(?:www\.|m\.)?youtube\.com/playlist\?(?:.*&)?list=([A-Za-z0-9_-]{10,64})(?:[&#].*)?")
+FILES = {".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".mpg", ".mpeg", ".ts"}
+LONGEST = 1800          # seconds: half an hour is a special, not a song
+BIGGEST = 4_000_000_000
+_SAYS = re.compile(r"\s*[\(\[][^\)\]]*\b(official|video|audio|lyrics?|visuali[sz]er|remaster(ed)?|hd|4k|hq|mv|clip)\b[^\)\]]*[\)\]]", re.I)
+
+
+def guess(title: str, who: str = "") -> tuple[str, str]:
+    """(who it's by, what it's called), from what a video or a file is named: "Wham! - Last Christmas (Official Video)"."""
+    t = re.sub(r"\s+", " ", _SAYS.sub("", title or "")).strip(" -–—|")
+    m = re.match(r"(.+?)\s+[-–—]\s+(.+)", t)
+    if m:
+        a, b = m[1].strip(), m[2].strip()
+    else:
+        a, b = re.sub(r"(\s+-\s+Topic|VEVO)$", "", who or "").strip(), t
+    return (a or "Unknown artist")[:120], (b.split(" | ")[0].strip() or "Untitled")[:160]
+
+
 def windows(length: float) -> list[tuple[float, float]]:
     """When it says what's playing, in seconds of a song `length` long."""
     out = []
@@ -195,7 +213,7 @@ class XmasMusic:
         for k, r in self.mine().items():
             v = r.get("vid") or {}
             rows.append({"key": k, "artist": r["artist"], "title": r["title"], "year": r.get("year") or 0, "n": r.get("n", 0), "have": self.m.have(r),
-                         "fireside": self.fireside(r), "can": bool(r.get("part") or r.get("path")), "off": bool(r.get("off")), "why": r.get("why", ""),
+                         "fireside": self.fireside(r), "can": bool(r.get("part") or r.get("path")), "own": bool(r.get("own")), "up": bool(r.get("up")), "off": bool(r.get("off")), "why": r.get("why", ""),
                          "video": {f: v.get(f) for f in ("id", "url", "title", "uploader", "duration", "views")} if v else None})
         rows.sort(key=lambda x: x["n"])
         size = 0
@@ -238,12 +256,12 @@ class XmasMusic:
             raise ValueError("Plex says there are no songs in it")
         self.conf()["playlist"] = {"id": pid, "title": title, "count": len(songs)}
         self.app.cfg.save()
-        for k in [k for k, r in m.index.items() if r.get("xmas") and k not in songs]:  # taken off the playlist
+        for k in [k for k, r in m.index.items() if r.get("xmas") and k not in songs and not r.get("own")]:  # taken off the playlist
             m.index[k].pop("xmas")
         moved = False
         for n, (k, s) in enumerate(songs.items()):
             old = m.index.get(k) or {}
-            keep = {f: old[f] for f in ("v", "why", "vid", "file", "off", "director") if f in old}
+            keep = {f: old[f] for f in ("v", "why", "vid", "file", "off", "director", "up") if f in old}
             if old.get("year") and not s["year"]:  # the music library knew what album it's from
                 s.update(year=old["year"], album=old.get("album") or s["album"])
             m.index[k] = {**s, **keep, "label": old.get("label") or "", "xmas": True, "n": n}
@@ -298,6 +316,157 @@ class XmasMusic:
             return False
         r["file"] = f"Christmas/{to.name}"
         return True
+
+    # ---- videos you add yourself -------------------------------------------------------------
+    def _song(self, artist: str, title: str) -> str:
+        """The song there is by that name, or a new one of your own. Its key."""
+        k = music.key_of(artist, title)
+        r = self.m.index.get(k)
+        if not r or not r.get("xmas"):
+            n = max((x.get("n", 0) for x in self.mine().values()), default=-1) + 1
+            self.m.index[k] = {**(r or {"album": "", "label": "", "year": 0, "len": 0, "pop": 0, "plays": 0, "part": "", "path": "", "look": False}),
+                               "artist": artist, "title": title, "xmas": True, "own": True, "n": n, "v": music.V, "why": ""}
+        return k
+
+    def start_videos(self, links: list[str], key: str = ""):
+        """Videos you've found yourself: for one song, or for new ones (each link a song; a YouTube playlist, all of it)."""
+        links = [x.strip() for x in links if x and x.strip()]
+        if key and key not in self.mine():
+            raise ValueError("That song isn't on the list any more")
+        if not links or not all(_VIDEO.fullmatch(x) or (not key and _LIST.fullmatch(x)) for x in links):
+            raise ValueError("Paste a link to a YouTube video" if key else "Paste links to YouTube videos or playlists, one on each line")
+        if key and len(links) > 1:
+            raise ValueError("Just one link for a song")
+        from . import youtube
+        if not youtube.available():
+            raise ValueError("The YouTube downloader isn't installed. Run “rerun update” on the server.")
+        self.m._begin(self._videos, list(dict.fromkeys(links))[:100], key)
+
+    async def _videos(self, links: list[str], key: str):
+        from . import youtube
+        m = self.m
+        m.progress["step"] = "Looking at your links"
+        found: list[dict] = []
+        for x in links:
+            try:
+                if _LIST.fullmatch(x):
+                    found += [r for r in await asyncio.to_thread(youtube.expand, x, 200) if r.get("id")]
+                else:
+                    vid = _VIDEO.fullmatch(x)[1]
+                    r = await asyncio.to_thread(youtube.posted, f"https://www.youtube.com/watch?v={vid}")
+                    found.append({**r, "id": vid})
+            except Exception as e:
+                m._note(f"Couldn't open {x}: {str(e)[:140]}")
+        todo, gone = [], 0
+        for r in found[:300]:
+            if not re.fullmatch(r"[A-Za-z0-9_-]{11}", r["id"]) or float(r.get("duration") or 0) > LONGEST:
+                gone += 1
+                continue
+            k = key or self._song(*guess(r.get("title") or "", r.get("uploader") or ""))
+            s = m.index[k]
+            if self.m.have(s) and (s.get("vid") or {}).get("id") == r["id"]:
+                continue
+            self._drop(s)
+            s.update(v=music.V, why="", vid={"id": r["id"], "url": f"https://www.youtube.com/watch?v={r['id']}", "title": r.get("title") or "", "uploader": r.get("uploader") or "",
+                                             "duration": r.get("duration") or 0, "views": int(r.get("views") or 0), "yours": True})
+            if k not in todo:
+                todo.append(k)
+        if gone:
+            m._note(f"{gone} left out: longer than half an hour, or not there any more.")
+        await asyncio.to_thread(atomic_write_json, music.INDEX, m.index)
+        if todo:
+            await m._download(todo, 50_000_000_000)
+        elif not m.progress["log"]:
+            m._note("Nothing new in those links.")
+
+    def _drop(self, r: dict):
+        """A song's video, off the disk."""
+        if r.get("file"):
+            f = music.OWN / r["file"]
+            f.unlink(missing_ok=True)
+            Path(f"{f}.mv.json").unlink(missing_ok=True)
+        r.pop("file", None)
+        r.pop("up", None)
+
+    async def add_file(self, name: str, part: Path, key: str = "") -> str:
+        """A video file of your own, already here as `part`: for a song on the list, or a new one named after the file."""
+        from .folders import Prober, parse_music_video
+        ext = os.path.splitext(name or "")[1].lower()
+        if ext not in FILES:
+            raise ValueError("That isn't a video file Rerun can play. Use an MP4, MKV, WebM, MOV or AVI.")
+        if key and key not in self.mine():
+            raise ValueError("That song isn't on the list any more")
+        p = Prober(self.app.ffmpeg.ffprobe)
+        got = await p.probe(str(part))
+        p.cache.pop(str(part), None)
+        if not got or not got.get("v") or not got.get("a"):
+            raise ValueError("That file has no picture, or no sound")
+        if not 5 <= got["dur"] <= LONGEST:
+            raise ValueError("That's longer than half an hour" if got["dur"] > LONGEST else "That's too short to be a song")
+        if not key:
+            stem = os.path.splitext(os.path.basename(name))[0]
+            a = parse_music_video(stem, [])
+            key = self._song(*((a["artist"], a["title"]) if a["artist"] else guess(stem)))
+        r = self.m.index[key]
+        tag = hashlib.sha1(f"{key}{time.time_ns()}".encode()).hexdigest()[:6]
+        f = music.OWN / "Christmas" / f"{music.safe(r['artist'], 60)} - {music.safe(r['title'])} [yours-{tag}]{ext}"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        self._drop(r)
+        os.replace(part, f)
+        r.update(file=f"Christmas/{f.name}", up=True, v=music.V, why="")
+        self._credits(r)
+        x = fireside_file(r)
+        x.unlink(missing_ok=True)
+        x.with_name(x.name + ".mv.json").unlink(missing_ok=True)
+        await asyncio.to_thread(atomic_write_json, music.INDEX, self.m.index)
+        self._soon()
+        return key
+
+    def _credits(self, r: dict):
+        if r.get("file"):
+            Path(f"{music.OWN / r['file']}.mv.json").write_text(json.dumps({x: r.get(x) for x in ("artist", "title", "album", "label", "year", "director")}), encoding="utf-8")
+
+    def rename(self, key: str, artist: str, title: str):
+        r = self.mine().get(key)
+        artist, title = " ".join((artist or "").split())[:120], " ".join((title or "").split())[:160]
+        if not r:
+            raise ValueError("That song isn't on the list any more")
+        if not artist or not title:
+            raise ValueError("It needs an artist and a name")
+        r.update(artist=artist, title=title)
+        self._credits(r)
+        atomic_write_json(music.INDEX, self.m.index)
+        self._soon()
+
+    def remove(self, key: str):
+        """A song's video, taken off. One you added goes altogether."""
+        r = self.mine().get(key)
+        if not r:
+            raise ValueError("That song isn't on the list any more")
+        self._drop(r)
+        if r.get("own"):
+            del self.m.index[key]
+        else:
+            r.pop("vid", None)
+            r.update(v=music.V, why="you took its video off")
+        atomic_write_json(music.INDEX, self.m.index)
+        self._soon()
+
+    def _soon(self):
+        """Read the folder again, once for however many files are being added."""
+        if getattr(self, "_rescan", None) and not self._rescan.done():
+            self._rescan.cancel()
+
+        async def go():
+            await asyncio.sleep(4)
+            while self.app.scanner.progress.get("running") or self.m.progress["running"]:
+                await asyncio.sleep(2)
+            self.m._register()
+            self.app.scanner.start(manual=True)
+        try:
+            self._rescan = asyncio.get_running_loop().create_task(go())
+        except RuntimeError:
+            pass
 
     # ---- by the fire -------------------------------------------------------------------------
     def start_fireside(self, keys: list[str]):

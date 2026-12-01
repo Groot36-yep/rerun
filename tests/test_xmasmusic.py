@@ -773,6 +773,129 @@ async def check_several(app):
     print("several at once, and what they look like: OK")
 
 
+async def check_own_videos():
+    """Videos you add yourself: a link or a file, for a song on the list or a new one."""
+    for t, w, want in (("Wham! - Last Christmas (Official Video)", "WhamVEVO", ("Wham!", "Last Christmas")), ("Feliz Navidad", "José Feliciano - Topic", ("José Feliciano", "Feliz Navidad")),
+                       ("Mariah Carey – All I Want for Christmas Is You [4K Remaster]", "", ("Mariah Carey", "All I Want for Christmas Is You")), ("Run-D.M.C. - Christmas In Hollis", "x", ("Run-D.M.C.", "Christmas In Hollis")),
+                       ("", "", ("Unknown artist", "Untitled"))):
+        assert M.guess(t, w) == want, (t, M.guess(t, w))
+    for f in (music.OWN / "Christmas").glob("*.*"):
+        f.unlink() if f.is_file() else None
+    tracks = [track("Wham!", "Last Christmas"), track("Brenda Lee", "Jingle Bell Rock")]
+    app = make_app(tracks)
+    app.ffmpeg.ffprobe = FF.replace("ffmpeg.exe", "ffprobe.exe") if FF.endswith(".exe") else "ffprobe"
+    xm, m = app.xmas_music, app.music
+    m.index.clear()
+    youtube.search, youtube.available = lambda q, n: [], lambda: True
+    xm.start("2", "x")
+    await m.task
+    w, b = music.key_of("Wham!", "Last Christmas"), music.key_of("Brenda Lee", "Jingle Bell Rock")
+    info = {"aaaaaaaaaa1": ("Wham! - Last Christmas (Official Video)", "Wham!", 260), "aaaaaaaaaa2": ("Some upload", "Somebody", 200), "aaaaaaaaaa3": ("Run-D.M.C. - Christmas In Hollis", "RunDMC", 180),
+            "aaaaaaaaaa4": ("Yule log", "x", 36000), "aaaaaaaaaa5": ("Brenda Lee - Jingle Bell Rock", "x", 130), "aaaaaaaaaa6": ("Darlene Love - Christmas (Baby Please Come Home) [Live on Letterman]", "x", 200)}
+
+    def posted(url):
+        if url[-11:] not in info:
+            raise RuntimeError("Video unavailable")
+        t, u, d = info[url[-11:]]
+        return {"id": url[-11:], "title": t, "uploader": u, "date": "2024", "duration": float(d)}
+    youtube.posted = posted
+    youtube.expand = lambda url, n: [{"id": i, "title": info[i][0], "uploader": info[i][1], "duration": info[i][2], "url": ""} for i in ("aaaaaaaaaa5", "aaaaaaaaaa6", "aaaaaaaaaa4")]
+    got = []
+
+    def download(url, folder, name, *_a, **_k):
+        got.append(url[-11:])
+        os.makedirs(folder, exist_ok=True)
+        f = os.path.join(folder, name + ".mp4")
+        open(f, "wb").write(b"x" * 20)
+        return f, {}
+    youtube.download = download
+    link = lambda i: "https://www.youtube.com/watch?v=" + i     # noqa: E731
+    for bad in (([], w), (["http://x"], w), ([link("aaaaaaaaaa1"), link("aaaaaaaaaa2")], w), ([link("aaaaaaaaaa1")], "nobody|nothing"), ([], ""), (["https://evil.com/watch?v=aaaaaaaaaa1"], ""),
+                (["https://www.youtube.com/playlist?list=PL1234567890"], w), (["file:///etc/passwd"], "")):
+        try:
+            xm.start_videos(*bad)
+            raise SystemExit(f"took {bad}")
+        except ValueError:
+            pass
+    # a link for a song: whatever it's called, it's that song's, and it's downloaded
+    xm.start_videos([link("aaaaaaaaaa2")], w)
+    await m.task
+    r = m.index[w]
+    assert m.progress["error"] == "" and m.have(r) and r["title"] == "Last Christmas" and r["vid"]["id"] == "aaaaaaaaaa2" and got == ["aaaaaaaaaa2"], (m.progress, r)
+    first = music.OWN / r["file"]
+    xm.start_videos([link("aaaaaaaaaa1")], w)       # a different one takes its place
+    await m.task
+    assert not first.exists() and m.have(r) and r["vid"]["id"] == "aaaaaaaaaa1" and got[-1] == "aaaaaaaaaa1"
+    xm.start_videos([link("aaaaaaaaaa1")], w)
+    await m.task
+    assert len(got) == 2, "downloaded the same one again"
+    # looking again doesn't undo what you chose, or lose what you added
+    xm.start_videos([link("aaaaaaaaaa3"), link("aaaaaaaaaa4"), link("zzzzzzzzzzz"), link("aaaaaaaaaa3"), "https://www.youtube.com/playlist?list=PL1234567890"])
+    await m.task
+    names = [(s["artist"], s["title"], s["have"], s["own"]) for s in xm.summary()["songs"]]
+    assert names == [("Wham!", "Last Christmas", True, False), ("Brenda Lee", "Jingle Bell Rock", True, False), ("Run-D.M.C.", "Christmas In Hollis", True, True),
+                     ("Darlene Love", "Christmas (Baby Please Come Home) [Live on Letterman]", True, True)], names
+    assert "aaaaaaaaaa4" not in got and any("half an hour" in x for x in m.progress["log"]), "a ten-hour video was taken for a song"
+    xm.start("2", "x")
+    await m.task
+    assert [(s["artist"], s["have"]) for s in xm.summary()["songs"]] == [("Wham!", True), ("Brenda Lee", True), ("Run-D.M.C.", True), ("Darlene Love", True)]
+    # a file of your own
+    up = music.OWN / "_up"
+    up.mkdir(exist_ok=True)
+
+    def clip(name, *extra, d=6):
+        f = up / name
+        subprocess.run([FF, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=s=320x240:d={d}", *(extra or ("-f", "lavfi", "-i", f"sine=d={d}")), "-pix_fmt", "yuv420p", "-shortest", str(f)], check=True)
+        return f
+    old = music.OWN / m.index[b]["file"]
+    side = M.fireside_file(m.index[b])
+    side.parent.mkdir(parents=True, exist_ok=True)
+    side.write_bytes(b"x")
+    assert await xm.add_file("whatever.mp4", clip("p1.mp4"), b) == b
+    r = m.index[b]
+    assert not old.exists() and not side.exists() and m.have(r) and r["up"] and r["file"].startswith("Christmas/Brenda Lee - Jingle Bell Rock [yours-") and not (up / "p1.mp4").exists(), r
+    assert music.credits_of(str(music.OWN / r["file"]))["artist"] == "Brenda Lee"
+    k = await xm.add_file("The Waitresses - Christmas Wrapping.mkv", clip("p2.mkv"))
+    assert (m.index[k]["artist"], m.index[k]["title"], m.index[k]["own"]) == ("The Waitresses", "Christmas Wrapping", True) and m.index[k]["file"].endswith(".mkv")
+    n = len(m.index)
+    silent = up / "p3.mp4"
+    subprocess.run([FF, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=320x240:d=6", "-pix_fmt", "yuv420p", str(silent)], check=True)
+    sound = up / "p4.mp4"
+    subprocess.run([FF, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=6", str(sound)], check=True)
+    (up / "p5.mp4").write_bytes(b"not a video at all")
+    for name, part, key in (("a.mp4", silent, ""), ("a.mp4", sound, ""), ("a.mp4", up / "p5.mp4", ""), ("a.exe", clip("p6.mp4"), ""), ("a.mp4", clip("p7.mp4", d=2), ""), ("a.mp4", clip("p8.mp4"), "no|song"), ("", clip("p9.mp4"), "")):
+        try:
+            await xm.add_file(name, part, key)
+            raise SystemExit(f"took {name} {part.name}")
+        except ValueError:
+            pass
+    assert len(m.index) == n, "a file that wasn't taken left a song behind"
+    odd = await xm.add_file("../../../etc/AC:DC - Mistress? for <Christmas>.mp4", clip("p10.mp4"))
+    f = (music.OWN / m.index[odd]["file"]).resolve()
+    assert f.parent == (music.OWN / "Christmas").resolve(), f"it was put somewhere else: {f}"
+    # its name can be put right, and it can be taken off again
+    xm.rename(k, "  Waitresses ", "Christmas  Wrapping (1981)")
+    assert (m.index[k]["artist"], m.index[k]["title"]) == ("Waitresses", "Christmas Wrapping (1981)") and music.credits_of(str(music.OWN / m.index[k]["file"]))["title"] == "Christmas Wrapping (1981)"
+    for bad in ((k, "", "x"), (k, "x", " "), ("no|song", "a", "b")):
+        try:
+            xm.rename(*bad)
+            raise SystemExit(f"took {bad}")
+        except ValueError:
+            pass
+    f, g = music.OWN / m.index[k]["file"], music.OWN / m.index[w]["file"]
+    xm.remove(k)
+    assert not f.exists() and k not in m.index and not os.path.exists(f"{f}.mv.json")
+    xm.remove(w)
+    assert not g.exists() and w in m.index and not m.index[w].get("vid") and m.index[w]["v"] == music.V, "a song from your folder is gone, or its video's still there"
+    try:
+        xm.remove(k)
+        raise SystemExit("removed it twice")
+    except ValueError:
+        pass
+    xm._rescan.cancel()
+    print("videos you add: OK")
+
+
 async def main():
     check_songs()
     await check_plex()
@@ -781,6 +904,7 @@ async def main():
     await check_behind(app)
     await check_several(app)
     await check_folders()
+    await check_own_videos()
     await check_channel()
     await check_stream()
     check_looks()
