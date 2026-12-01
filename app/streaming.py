@@ -24,7 +24,7 @@ import time
 
 from . import archive, images, looks, mtv, onair, seasons, trivia, xmaslook, xmasmusic
 from .listen import break_place
-from .scheduler import airs_now, in_season
+from .scheduler import airs_now, christmas_ads, in_season
 from . import channels as channels_mod
 from .channels import filler_pool, network_key, network_logo
 from .ffmpeg import RESOLUTIONS
@@ -897,7 +897,8 @@ class StreamManager:
                  len(channels_mod.show_pieces))
         cached = self._pools.get(ch["id"])
         if not cached or cached[0] != stamp:
-            cached = (stamp, filler_pool(ch, cat))
+            listens = getattr(self.app, "listener", None)
+            cached = (stamp, christmas_ads(ch, filler_pool(ch, cat), listens.heard if listens else None))
             self._pools[ch["id"]] = cached
         was = self.app.catalog.items.get(item.get("m") or "") or {}
         bumper = "bumper" in (was.get("tags") or [])

@@ -15,7 +15,7 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ["RERUN_DATA"] = tempfile.mkdtemp()
 
-from PIL import Image, ImageChops  # noqa: E402
+from PIL import Image, ImageChops, ImageFilter, ImageStat  # noqa: E402
 
 from app import channels, music, streaming, xmaskit as K, xmaslook as X, xmasmusic as M, xmasscenes as Z, xmastunes as T, youtube  # noqa: E402
 from app.catalog import Catalog  # noqa: E402
@@ -462,74 +462,172 @@ def check_looks():
 
 
 def check_knitting():
-    """Somebody who knits is going to see this."""
-    k = next(x for x in (T.Knit({"title": "Let It Snow!" + " Let It Snow!" * (1 + n % 2) + " " * n + "!" * (n // 4), "label": "Dean Martin", "t": DEC}) for n in range(40)) if x.band[1] > x.band[0])
-    assert all(len(set(row)) <= 2 for row in k.grid), "three colors in a round"
-    at = [k.place(i / 30) for i in range(round(k.OFF * 30) + 1)]
-    for (r0, d0), (r1, d1) in zip(at, at[1:]):
-        assert (r1 == r0 and d1 >= d0) or (r1 == r0 - 1 and d0 > k.cols and d1 < 1), f"it goes backwards, or skips: {r0, d0} {r1, d1}"
-        step = d1 - d0 if r1 == r0 else d1 - d0 + k.cols + k.BACK
-        assert step * k.SW < 112, f"it hops about: {step * k.SW:.0f} across in a frame"
-    assert at[0][0] == k.ROUNDS - 1 and at[-1][0] == -1 and at[-1][1] >= k.cols, "it isn't all knitted and bound off"
-    assert {r for r, _ in at} == set(range(-1, k.ROUNDS))
-    slow = [k.worked(i / 30) for i in range(round(k.UP * 30), round(k.SLOW_END * 30) + 1)]
-    assert abs(slow[-1] - k.SLOW) < 0.2 and max(b - a for a, b in zip(slow, slow[1:])) < 0.12, "too quick to see how it's done"
-    assert all(b >= a for a, b in zip(slow, slow[1:]))
-    # what's knitted is on the right of the needle, a round higher than what's waiting on the left
-    t = next(i / 30 for i in range(90, 160) if k.place(i / 30)[0] in (1, 2, 3) and 60 < k.place(i / 30)[1] < 90)
-    row, done = k.place(t)
-    wx = k.cols * k.SW - int(done) * k.SW
-    f = k.frame(t, 12).getchannel("A").point([0] * 235 + [255] * 21)
-
-    def edge(x):        # the top of the knitting, looked for from below: the yarn's in the air above it
-        for y in range(K.G - 1, 0, -1):
-            if max(f.crop((x, y, x + 24, y + 1)).getdata()) == 0:
-                return y + 1
-    for i in range(round(12 * 15)):     # all of it can be drawn
-        k.frame(i / 15, 12)
-    left, right = edge(wx - 420), edge(min(K.W - 30, wx + 420))
-    assert 3 <= left - right <= 12 and edge(wx - 4) < right - 8, f"it isn't held up where it's being worked: {left} {edge(wx - 4)} {right}"
-    # a stitch at a time: in, round, through, off
-    each = (k.SLOW_END - k.UP) / k.SLOW
-    seen = [k.frame(k.UP + each * (1 + q), 12).tobytes() for q in (0.05, 0.27, 0.45, 0.62, 0.85)]
-    assert len(set(seen)) == 5, "a stitch isn't made in steps"
-    # and it's the tips and the yarn that do it, not just the cloth going up and down: the same height, at each part of a stitch
-    row, done = k.place(k.UP + each * 1.05)
-    x = k.cols * k.SW - math.floor(done) * k.SW - k.SW / 2
-    poses = []
-    for q in (0.05, 0.27, 0.45, 0.62, 0.85):
-        g = K.blank()
-        k._tips(g, K.blank(), x, 200, 20, q, row, 1.0, 0, True)
-        poses.append(g.crop((round(x) - 40, 120, round(x) + 40, 220)))
-    moved = [sum(1 for v in ImageChops.difference(a, b).convert("L").getdata() if v > 25) for a, b in zip(poses, poses[1:])]
-    assert min(moved) > 40, f"the needle or the yarn isn't doing anything: {moved}"
-    real, told = k._tips, []
-    k._tips = lambda *a: told.append(a[5])
-    for q in (0.05, 0.45, 0.85):
-        k.frame(k.UP + each * (1 + q), 12)
-    k._tips = real
-    assert all(abs(a - b) < 0.02 for a, b in zip(told, (0.05, 0.45, 0.85))), told
-    # under the stitches waiting on the left there's a round less of cloth than on the right: not the stitch they're waiting to become
-    put_, got = T.put, []
-    T.put = lambda base, im, x_, y_, *a: (got.append((im.size, round(x_), round(y_))), put_(base, im, x_, y_, *a))[1]
-    k.frame(t, 12)
+    """Somebody who knits is going to see this; and it isn't to be choppy, or have anything flying about."""
+    k = T.Knit({"title": "Let It Snow! Let It Snow! Let It Snow!", "label": "Dean Martin", "t": DEC})
+    assert all(len(set(row)) <= 2 for row in k.grid), "three colors in a row"
+    L, fps = 10.0, 30
+    n = [k.long(i / fps) for i in range(round(L * fps))]
+    step = [b - a for a, b in zip(n, n[1:])]
+    assert min(step) >= -1e-9 and abs(n[-1] - k.rows) < 1e-6 and n[0] == k.BEGUN, "it gets shorter, or it isn't finished"
+    assert max(step) < 0.54 and max(abs(b - a) for a, b in zip(step, step[1:])) < 0.03, f"it isn't smooth: {max(step):.2f}"
+    assert k.HANDS * 8 < fps and k.DONE + 0.5 < k.LEAVE < k.LEFT < L - k.OUT - 1 and k.IN >= k.LEFT + 0.2, "the hands go too fast to follow, or it's drawn at half speed while they move"
+    h = [k.hands(i / fps)[1] for i in range(round(L * fps))]
+    assert h[60] == 1 and h[round((k.DONE + 0.6) * fps)] == 0 and all(b <= a for a, b in zip(h, h[1:])) and max(a - b for a, b in zip(h, h[1:])) < 0.07, "they don't come to rest gently"
+    # where the top of it is, frame by frame: up, then still, then down and away; nothing jumps
+    tops, was = [], None
+    bare = T.Knit(k.job)            # (the yarn swings about above it: it's looked at further on)
+    bare._yarn = lambda *a: None
+    for i in range(0, round(L * fps)):
+        f = k.frame(i / fps, L)
+        a = bare.frame(i / fps, L).getchannel("A").point([0] * 200 + [255] * 56)
+        box = a.crop((300, 0, 420, K.G)).getbbox()
+        tops.append(box[1] if box else K.G)
+        small = f.resize((160, 50), Image.BOX)
+        if was is not None:
+            d = ImageChops.difference(small, was).getchannel("A")
+            assert sum(d.getdata()) / 8000 < 22, f"something jumps at {i / fps:.2f} s: {sum(d.getdata()) / 8000:.0f}"
+        was = small
+    climb, still = tops[round(k.UP * fps):round(k.DONE * fps)], tops[round((k.LEFT + 0.1) * fps):round((L - k.OUT) * fps)]
+    rest, loose = tops[round((k.DONE + 0.47) * fps):round(k.LEAVE * fps) + 1], tops[round(k.LEAVE * fps):round(k.LEFT * fps)]
+    assert max(rest) - min(rest) <= 1 and max(abs(b - a) for a, b in zip(loose, loose[1:])) <= 14, f"it doesn't let go gently: {rest} {loose}"
+    away = tops[round((L - k.OUT) * fps):]
+    assert max(b - a for a, b in zip(climb, climb[1:])) <= 2 and max(a - b for a, b in zip(climb, climb[1:])) <= 7, "the needles don't climb smoothly"
+    assert climb[0] - climb[-1] > 120 and max(still) - min(still) <= 1, f"it doesn't come to rest: {min(still)} {max(still)}"
+    assert all(b >= a - 1 for a, b in zip(away, away[1:])) and away[-1] == K.G and max(b - a for a, b in zip(away, away[1:])) < 40, "something comes back at the end"
+    # the needles stick out of both sides, and meet in the middle
+    end = bare.frame(k.LEAVE - 0.05, L)
+    for x in (k.x0 - 22, K.W - k.x0 + 12):
+        col = end.crop((x, 80, x + 1, K.G)).getchannel("A").point([0] * 200 + [255] * 56).getbbox()     # (below the yarn)
+        assert col and col[3] - col[1] < 60, f"there's no needle at {x}: {col}"
+    mid = end.crop((K.W // 2 - 60, 0, K.W // 2 - 20, K.G)).getchannel("A").getbbox()[1]
+    side = end.crop((k.x0 + 20, 0, k.x0 + 60, K.G)).getchannel("A").getbbox()[1]
+    assert side - mid > 20, "the needles don't meet in the middle"
+    # the live stitches are there, a loop for each; and they don't flip from one row to the next, they run into it
+    assert all(x.width == k.cols * k.SW for x in k.loops)
+    real, seen = T.put, []
+    T.put = lambda base, im, x, y, *a: (seen.append((im, round(x), round(y))), real(base, im, x, y, *a))[1]
+    strips = []
+    for i in range(66, 84):
+        seen.clear()
+        k.frame(i / fps, L)
+        got = [(im, x, y) for im, x, y in seen if im.width == k.cols * k.SW and im.height == k.LOOP + 2]
+        assert len(got) == 1 and got[0][1] == k.x0, "the stitches aren't all on the needles"
+        strips.append(got[0][0].crop((0, 6, k.cols * k.SW, 12)).resize((k.cols, 1), Image.BOX).convert("RGB"))
+    T.put = real
+    flips = [max(ImageStat.Stat(ImageChops.difference(a, b)).mean) for a, b in zip(strips, strips[1:])]
+    assert max(flips) < 34 and min(flips) > 0, f"a row changes all at once: {[round(x) for x in flips]}"
+    # nothing's placed on whole pixels while it creeps: a needle moved by a third of one isn't where it was
+    def middle(y):
+        im, _x, y0 = k._laid(k.wood[1], 3.0, 1, 30, 100.0, y)
+        rows = im.getchannel("A").resize((1, im.height), Image.BOX).getdata()
+        return y0 + sum(i * v for i, v in enumerate(rows)) / max(1, sum(rows))
+    mids = [middle(60 + q / 5) for q in range(6)]
+    assert all(0.08 < b - a < 0.33 for a, b in zip(mids, mids[1:])), f"it moves in jumps: {mids}"
+    # the yarn's a yarn from each side, and its twist goes along with it
+    for side, box in (("left", (0, 0, 90, K.G)), ("right", (K.W - 90, 0, K.W, K.G))):
+        one, two = k.frame(2.5, L).crop(box), k.frame(2.5 + 1 / fps, L).crop(box)
+        assert one.getchannel("A").getbbox() and one.tobytes() != two.tobytes(), f"there's no yarn on the {side}, or it's still"
+    fed = [k._fed(i / fps) for i in range(round(L * fps))]
+    assert all(b >= a for a, b in zip(fed, fed[1:])) and fed[-1] == fed[round((k.DONE + 0.5) * fps)] and max(abs(c - 2 * b + a) for a, b, c in zip(fed, fed[1:], fed[2:])) < 0.25, "the yarn jerks"
+    # the needles stay in the stitches all along them, however the hands go
+    for q in range(12):
+        ph = q / 12
+        for sd, x in ((0, k.x0 + 30), (1, K.W - k.x0 - 30), (0, K.W // 2 - 170), (1, K.W // 2 + 170)):
+            b = K.blank()
+            k._yarn, keep = (lambda *a: None), k._yarn
+            k._points(b, K.blank(), 250, 1.0, ph, 1.0)
+            k._yarn = keep
+            col = b.crop((x, 0, x + 1, K.G)).getchannel("A").point([0] * 200 + [255] * 56).getbbox()
+            at = 250 - k._rise(x, 1.0, ph, 1.0)
+            assert col and col[1] - 9 < at < col[3] + 13, f"the stitches aren't on the needle at {x}: {col} {at:.0f}"
+    # the cloth hangs from them: pulled up in the middle, and straight again further down
+    k._points, keep = (lambda *a: None), k._points
+    bare = k.frame(k.LEAVE - 0.05, L).getchannel("A").point([0] * 200 + [255] * 56)
+    k._points = keep
+    mid_, side_ = (bare.crop((x, 0, x + 40, K.G)).getbbox()[1] for x in (K.W // 2 - 20, k.x0 + 20))
+    assert 20 < side_ - mid_ < 50, f"it isn't hung from the needles: {mid_} {side_}"
+    # the points and the yarn move by themselves, smoothly, while it's being knitted; and not once it's done
+    def points(q, live):
+        b = K.blank()
+        k._points(b, K.blank(), 200, 1.0, q, live)
+        return b.crop((K.W // 2 - 90, 110, K.W // 2 + 90, 210))
+    poses = [points(q / 16, 1.0) for q in range(17)]
+    diff = [sum(ImageChops.difference(a, b).convert("L").getdata()) for a, b in zip(poses, poses[1:])]
+    assert min(diff) > 0 and max(diff) < 14 * min(diff), f"the hands jerk: {diff}"
+    assert poses[0].tobytes() == poses[16].tobytes(), "one stitch doesn't run into the next"
+    assert points(0.2, 0.0).tobytes() == points(0.7, 0.0).tobytes(), "they don't rest"
+    # the second yarn's color changes over a row or two
+    cols = [k._other(i / 10) for i in range(k.rows * 10)]
+    assert max(max(abs(a - b) for a, b in zip(p, q)) for p, q in zip(cols, cols[1:])) < 60 and len(set(cols)) > 3, "a yarn pops in and out"
+    # and then they're drawn out: straight back along themselves, gently, and they don't come back; the stitches close behind them
+    out_ = [k.drawn(i / fps) for i in range(round(L * fps))]
+    assert out_[math.floor(k.LEAVE * fps)] == 0 and out_[-1] == 1 and all(b >= a for a, b in zip(out_, out_[1:]))
+    go_ = [b - a for a, b in zip(out_, out_[1:])]
+    assert max(go_) * k.AWAY < 42 and max(abs(b - a) for a, b in zip(go_, go_[1:])) * k.AWAY < 4, "the needles are snatched away"
+    laid, where = k._laid, []
+    k._laid = lambda im, deg, px, py, x, y: (where.append((deg, x, y)), laid(im, deg, px, py, x, y))[1]
+    for i in range(round((k.DONE + 0.6) * fps), round(k.LEFT * fps)):
+        k.frame(i / fps, L)
+    k._laid = laid
+    for side, way in ((where[0::2], -1), (where[1::2], 1)):
+        assert len({round(d, 3) for d, _x, _y in side}) == 1, "they turn as they go"
+        assert all((b[1] - a[1]) * way >= -1e-6 for a, b in zip(side, side[1:])) and (side[-1][1] - side[0][1]) * way > 700, "they go the wrong way, or not all of it"
+        d, x0_, y0_ = side[0]
+        for _d, x_, y_ in side[1:]:
+            assert abs((y_ - y0_) - abs(x_ - x0_) * math.tan(math.radians(abs(d)))) < 0.5, "they don't go along themselves"
+    for t in (k.LEFT + 0.05, k.LEFT + 1, L - 0.6):
+        f = k.frame(t, L)
+        for box in ((0, 0, k.x0 - 20, K.G), (K.W - k.x0 + 20, 0, K.W, K.G)):
+            assert max(f.crop(box).getchannel("A").getdata()) < 130, f"something's still there, or back, at {t:.1f} s"
+    flat = k.frame(k.LEFT + 0.1, L).getchannel("A").point([0] * 230 + [255] * 26)
+    tops_ = [flat.crop((x, 0, x + 30, K.G)).getbbox()[1] for x in range(k.x0 + 20, K.W - k.x0 - 50, 60)]
+    assert max(tops_) - min(tops_) <= 2, f"it doesn't hang straight: {tops_}"
+    put_, edges = T.put, []
+    T.put = lambda base, im, x, y, *a: (edges.append((im, x, y)), put_(base, im, x, y, *a))[1]
+    closed = []
+    for t in (k.LEAVE - 0.1, (k.LEAVE + k.LEFT) / 2 - 0.15, (k.LEAVE + k.LEFT) / 2, k.LEFT):
+        edges.clear()
+        k.frame(t, L)
+        e = [im for im, _x, _y in edges if im.size == k.chain.size]
+        closed.append(sum(v > 128 for v in e[0].getchannel("A").resize((k.cols, 1), Image.BOX).point([0] * 60 + [255] * 196).getdata()) if e else 0)
+        live_ = [im for im, _x, _y in edges if im.size == (k.cols * k.SW, k.LOOP + 2)][0]
+        left_ = sum(v > 128 for v in live_.getchannel("A").resize((k.cols, 1), Image.BOX).point([0] * 60 + [255] * 196).getdata())
+        assert abs(closed[-1] + left_ - k.cols) <= 8, f"a stitch is neither on the needle nor bound off: {closed[-1]} {left_}"
     T.put = put_
-    cloth = [(at_, y_) for (w_, h_), at_, y_ in got if h_ > 150 and w_ < K.W]
-    assert len(cloth) == 2 and cloth[0][0] == 0 and cloth[0][1] - cloth[1][1] == k.SH, f"both sides are as far along: {cloth}"
-    # binding off leaves its chain behind it as it goes, and all the way along at the end
-    for when, want in ((k.DONE + 0.7, lambda x_: 0 < x_ < K.W), (k.OFF + 1, lambda x_: x_ == 0), (k.DONE - 0.5, None)):
-        got.clear()
-        T.put = lambda base, im, x_, y_, *a: (got.append((im.height, round(x_), round(y_))), put_(base, im, x_, y_, *a))[1]
-        k.frame(when, 12)
-        T.put = put_
-        edges = [(x_, y_) for h_, x_, y_ in got if h_ == k.chain.height]
-        assert (len(edges) == 1 and want(edges[0][0]) and edges[0][1] == K.G - k.hh + 3) if want else not edges, f"the bound-off edge, at {when}: {edges}"
-    after = k.frame(k.OFF + 1, 12)
-    for x in (10, 640, 1260):   # bound off all the way along: nothing but fabric under the chain
-        c = after.crop((x, 0, x + 14, K.G)).getchannel("A").point([0] * 235 + [255] * 21).getbbox()
-        assert abs(c[1] - (K.G - k.hh + 10 - 7)) < 10, f"there's still a stitch, or a needle, up there: {c}"
-    short = T.Knit({"title": "Elf", "label": "", "t": DEC})
-    assert short.frame(5, 10).getbbox() and all(len(set(r)) <= 2 for r in short.grid)
+    assert closed[0] == 0 and 5 < closed[1] < closed[2] < k.cols and closed[3] >= k.cols - 1, f"they don't close behind the needles: {closed}"
+    # the yarn hangs: it isn't jelly
+    yarns, keep = [], k._yarn
+    k._yarn = lambda on, pts, *a: yarns.append(pts)
+    for q in range(16):
+        k._points(K.blank(), K.blank(), 200, 1.0, q / 16, 1.0)
+    k._yarn = keep
+    for side in (yarns[0::2], yarns[1::2]):
+        for f in range(2, 61):
+            ys = [pts[f][1] for pts in side]
+            assert max(ys) - min(ys) < 15, f"the yarn bounces {max(ys) - min(ys):.0f} at {f}"
+        ends = [pts[58][1] for pts in side]
+        assert 0.3 < max(ends) - min(ends) < 5
+    # the cloth doesn't shiver as it's knitted: the words well below the needles are exactly where they were
+    words_ = [k.frame(2.6 + i / fps, L).crop((300, 330, 980, 396)) for i in range(6)]
+    assert all(ImageStat.Stat(ImageChops.difference(a, b).convert("L")).mean[0] < 0.35 for a, b in zip(words_, words_[1:])), "the words shiver"
+    # it comes and goes by fractions of a pixel, and what's moving is blurred; what's still is sharp
+    heights = []
+    for i in range(9):
+        f = k.frame(L - k.OUT + 0.05 + i / 120, L).getchannel("A").crop((600, 0, 640, K.G)).resize((1, K.G), Image.BOX).getdata()
+        heights.append(sum(f) / 255)
+    assert all(b < a for a, b in zip(heights, heights[1:])), f"it goes by whole pixels: {heights}"
+    assert k.shutter(4.6, L) >= 4 and k.shutter(2.0, L) >= 2 and k.shutter(7.5, L) == 1 and T.Record({"title": "A", "label": "B", "t": DEC}).shutter(1, L) == 1
+    sharp, soft = k.frame(4.6, L), k.shown(4.6, L)
+    edge = lambda im: ImageStat.Stat(im.getchannel("A").crop((0, 90, K.W, 150)).filter(ImageFilter.FIND_EDGES)).mean[0]     # noqa: E731
+    assert soft.tobytes() != sharp.tobytes() and edge(soft) < edge(sharp), "the needles aren't blurred as they go"
+    assert k.shown(7.5, L).tobytes() == k.frame(7.5, L).tobytes()
+    half = Image.new("RGBA", (4, 4), (200, 0, 0, 255))
+    two = types.SimpleNamespace(frame=lambda t, L_: half if t < 1 else Image.new("RGBA", (4, 4), (0, 0, 0, 0)), shutter=lambda t, L_: 2)
+    px = T.Style.shown(two, 0.995, 9).getpixel((1, 1))
+    assert abs(px[3] - 128) <= 1 and abs(px[0] - 200) <= 3, f"edges go dark when they're blurred: {px}"
+    for title in ("Elf", "", "A" * 120):
+        x = T.Knit({"title": title, "label": title * 2, "t": DEC})
+        assert x.frame(5, 10).getbbox() and x.hh < K.G - 70 and all(len(set(r)) <= 2 for r in x.grid)
     print("how it's knitted: OK")
 
 
@@ -559,8 +657,119 @@ async def check_clip():
     ff = FFmpeg()
     ff.ffmpeg = FF
     r = subprocess.run([FF, "-i", sp["file"]], capture_output=True, text=True).stderr
+    assert "29.97 fps" in r, f"it isn't at the stream's rate, so frames get dropped: {r}"
     assert f"{sp['W']}x{sp['G'] * 2}" in r and os.path.isfile(sp["still"]), r
     print("making one: OK")
+
+
+async def check_folders():
+    """Your Christmas music can be a folder: it's found by where Plex says the songs are."""
+    for path, want in (("/mnt/m/Music/Christmas Music/Wham/Last.flac", "/mnt/m/Music/Christmas Music"), ("/m/Christmas/Buble/Christmas/01.mp3", "/m/Christmas"),
+                       (r"D:\Music\Xmas\a.mp3", r"D:\Music\Xmas"), ("/m/Music/Pop/Last Christmas.mp3", ""), ("/m/Noelle Band/x.mp3", ""), ("/m/Holiday Music/x.mp3", "/m/Holiday Music"),
+                       ("/m/Billie Holiday/x.mp3", ""), ("", "")):
+        assert M.folder_of(path) == want, (path, M.folder_of(path))
+    app = make_app([track("Nobody", "On A Playlist")])
+    lib = [track(f"Singer {i}", f"Carol {i}", path=f"/music/Christmas Music/{i}.flac") for i in range(5)] + [track("Sufjan", f"Song {i}", path=f"/music/Sufjan/Songs for Christmas/{i}.flac") for i in range(3)]
+    lib += [track("Band", f"Rock {i}", path=f"/music/Band/{i}.flac") for i in range(9)] + [{"type": "track", "title": "x"}]
+    asked = []
+    plex = app.plex()
+
+    async def sections():
+        return [{"id": "1", "type": "show", "title": "TV"}, {"id": "5", "type": "artist", "title": "Music"}]
+
+    async def items(sec, kind):
+        asked.append((sec, kind))
+        for t in lib:
+            yield t
+    plex.sections, plex.items = sections, items
+    app.plex = lambda: plex
+    xm, m = app.xmas_music, app.music
+    youtube.search, youtube.available = lambda q, n: [], lambda: True
+    try:
+        xm.start("folder:/music/Christmas Music")
+        raise SystemExit("took a folder before it had looked")
+    except ValueError:
+        pass
+    f = await xm.folders()
+    assert [(x["title"], x["count"], x["path"]) for x in f] == [("Christmas Music", 5, "/music/Christmas Music"), ("Songs for Christmas", 3, "/music/Sufjan/Songs for Christmas")], f
+    await xm.folders()
+    assert asked == [("5", 10)], "Plex was asked for all its music twice"
+    await xm.folders(again=True)
+    assert len(asked) == 2
+    for bad in ("folder:/music/Band", "folder:/etc", "folder:", "folder:/music/Christmas Music/.."):
+        try:
+            xm.start(bad)
+            raise SystemExit("took " + bad)
+        except ValueError:
+            pass
+    xm.start(f[0]["id"], f[0]["title"])
+    await m.task
+    assert m.progress["error"] == "" and [s["title"] for s in xm.summary()["songs"]] == [f"Carol {i}" for i in range(5)], m.progress
+    assert app.cfg.data["xmas_music"]["playlist"] == {"id": "folder:/music/Christmas Music", "title": "Christmas Music", "count": 5}
+    print("a folder of it: OK")
+
+
+async def check_several(app):
+    """A few backgrounds at once, and what they look like."""
+    xm, m = app.xmas_music, app.music
+    for b in xm.backgrounds():
+        xm.remove_background(b["id"])
+    when = {}
+    youtube.posted = lambda url: {"id": url[-11:], "title": "Cozy " + url[-1], "uploader": "Somebody", "date": when.get(url[-11:], "20190101"), "duration": 60.0}
+    ids = [f"bbbbbbbbbb{i}" for i in range(4)]
+    url = lambda i: "https://www.youtube.com/watch?v=" + i      # noqa: E731
+    when[ids[1]] = "20240101"
+    xm.start_backgrounds([url(i) for i in ids] + [url(ids[0]), "nonsense"])
+    await m.task
+    assert m.progress["error"] == "" and [b["id"] for b in xm.backgrounds()] == [ids[0], ids[2], ids[3]], m.progress
+    assert any("2024" in x for x in m.progress["log"]) and m.progress["log"][-1] == "Got 3 of 4 backgrounds." and m.progress["done"] == m.progress["total"] == 4, m.progress
+    for bad in ([url(ids[0]), url(ids[2])], ["x", "y"], []):
+        try:
+            xm.start_backgrounds(bad)
+            raise SystemExit(f"took {bad}")
+        except (ValueError, IndexError):
+            pass
+    import httpx
+    asked, real = [], httpx.AsyncClient
+
+    class C:
+        def __init__(self, **_k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            pass
+
+        async def get(self, u):
+            asked.append(u)
+            return types.SimpleNamespace(status_code=404 if "/mq2" in u and ids[2] in u else 200, content=b"\xff\xd8jpeg" if ids[3] not in u else b"<html>")
+    httpx.AsyncClient = C
+    try:
+        f = await xm.thumb(ids[0])
+        assert open(f, "rb").read() == b"\xff\xd8jpeg" and asked == [f"https://i.ytimg.com/vi/{ids[0]}/mq2.jpg"]
+        assert await xm.thumb(ids[0]) == f and len(asked) == 1, "asked for it again"
+        assert await xm.thumb(ids[2]) and asked[-1].endswith("/mqdefault.jpg")
+        assert await xm.thumb(ids[3]) is None, "kept something that isn't a picture"
+        assert await xm.thumb(M.IDEAS[0]["id"])
+        n = len(asked)
+        ran, spawn = [], asyncio.create_subprocess_exec
+
+        async def spy(*a, **kw):
+            ran.append(a)
+            return await spawn(*a, **kw)
+        asyncio.create_subprocess_exec = spy
+        for bad in ("ccccccccccc", "../../secrets", "", "hearth.jpg"):
+            assert await xm.thumb(bad) is None
+        asyncio.create_subprocess_exec = spawn
+        assert not ran, "tried to draw something there isn't"
+        assert len(asked) == n, "asked YouTube for something nobody offered"
+    finally:
+        httpx.AsyncClient = real
+    for k in Z.SCENES:
+        assert Image.open(await xm.thumb(k)).size == (480, 270), k
+    print("several at once, and what they look like: OK")
 
 
 async def main():
@@ -569,6 +778,8 @@ async def main():
     app, tone = await check_finding()
     await check_fireside(app, tone)
     await check_behind(app)
+    await check_several(app)
+    await check_folders()
     await check_channel()
     await check_stream()
     check_looks()

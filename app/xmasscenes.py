@@ -352,4 +352,7 @@ def render(name: str, photo: str, file: str, ffmpeg: str):
 
 if __name__ == "__main__":      # python -m app.xmasscenes <ffmpeg>, with what to make on stdin
     job = json.loads(sys.stdin.buffer.read().decode())
+    if sys.argv[1] == "still":      # just what it looks like
+        SCENES[job["name"]](job.get("photo") or "").frame(3.0).resize((480, 270), Image.LANCZOS).save(job["file"], "JPEG", quality=86)
+        sys.exit(0)
     render(job["name"], job.get("photo") or "", job["file"], sys.argv[1])

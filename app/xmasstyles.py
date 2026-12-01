@@ -59,6 +59,9 @@ def cutout(path: str | None, tall: int, wide: int, broad: int) -> Image.Image | 
     return pic
 
 
+SHUTTER = 0.6 / 30      # how long it's open
+
+
 class Style:
     name, label = "", ""
     IN, OUT = 2.6, 1.4   # in between these from either end, nothing moves much
@@ -73,6 +76,22 @@ class Style:
 
     def frame(self, t: float, length: float) -> Image.Image:
         raise NotImplementedError
+
+    def shutter(self, t: float, length: float) -> int:
+        """How many moments go into one frame of the clip: more than one, and what's moving is blurred the way a camera would."""
+        return 1
+
+    def shown(self, t: float, length: float) -> Image.Image:
+        """A frame of the clip: what went by while the shutter was open."""
+        n = self.shutter(t, length)
+        if n < 2:
+            return self.frame(t, length)
+        o = None
+        for i in range(n):      # (averaged with the color weighed by how solid it is, or edges would go dark)
+            f = self.frame(t + SHUTTER * i / n, length).convert("RGBa")
+            f = Image.frombytes("RGBA", f.size, f.tobytes())
+            o = f if o is None else Image.blend(o, f, 1 / (i + 1))
+        return Image.frombytes("RGBa", o.size, o.tobytes()).convert("RGBA")
 
 
 # ------------------------------------------------------------------------------------------ wrapping paper

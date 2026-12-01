@@ -44,6 +44,7 @@ from .folders import VIDEO_EXT
 from .ffmpeg import RESOLUTIONS
 from .metadata import test_tmdb_key
 from .plex import PlexClient, PlexError, check_pin, create_pin, find_servers, pick_connection
+from .scheduler import XMAS_ADS, clip_holidays
 from .security import hash_password, is_name, verify_password
 
 COOKIE = "rerun_session"
@@ -1297,6 +1298,12 @@ async def lineup_finder(key: str, body: dict | None = None, app=Depends(signed_i
     return {"ok": True}
 
 
+def _xmas_ad_count(app) -> int:
+    heard = app.listener.heard if getattr(app, "listener", None) else {}
+    return sum(1 for f in app.catalog.all_filler() if "bumper" not in (f.get("tags") or []) and not f.get("dup") and "christmas" in clip_holidays(f, heard)
+               and f["id"] not in channels_mod.hidden_filler and f["id"] not in channels_mod.show_pieces)
+
+
 @router.get("/christmas")
 async def christmas(app=Depends(signed_in)):
     """The 2000s Christmas essentials (have / need) and the Christmas channels' style."""
@@ -1305,7 +1312,7 @@ async def christmas(app=Depends(signed_in)):
               "xlook": c.get("xlook", True)}
              for c in app.cfg.data["channels"] if c.get("season") == "christmas" and not c.get("plan") and c.get("auto_key") != XMAS_MUSIC]
     return {"essentials": ess, "have": sum(1 for e in ess if e["have"]), "total": len(ess), "channels": chans,
-            "has_story": bool(xmas.christmas_story(app.catalog)),
+            "has_story": bool(xmas.christmas_story(app.catalog)), "ads": await asyncio.to_thread(_xmas_ad_count, app), "ads_enough": XMAS_ADS,
             "dayparts": [{"from": a % 24, "to": b % 24, "name": n} for a, b, n, _m in xmas.DAYPARTS]}
 
 
@@ -1319,9 +1326,9 @@ async def xmas_music(app=Depends(signed_in)):
 
 
 @router.get("/christmas/music/playlists")
-async def xmas_music_playlists(app=Depends(signed_in)):
+async def xmas_music_playlists(again: bool = False, app=Depends(signed_in)):
     try:
-        return {"playlists": await app.xmas_music.playlists()}
+        return {"folders": await app.xmas_music.folders(again), "playlists": await app.xmas_music.playlists()}
     except Exception as e:
         raise HTTPException(502, f"Plex didn't answer: {e}")
 
@@ -1364,10 +1371,20 @@ async def xmas_music_behind(app=Depends(signed_in)):
 async def xmas_music_behind_add(body: dict, app=Depends(signed_in)):
     """A real artist's video to go behind the songs (from before there was AI video, unless you say you don't mind)."""
     try:
-        app.xmas_music.start_background(str(body.get("url") or ""), bool(body.get("newer")))
+        urls = [str(u) for u in body.get("urls") or [] if u][:60] or [str(body.get("url") or "")]
+        app.xmas_music.start_backgrounds(urls, bool(body.get("newer")))
     except (ValueError, RuntimeError) as e:
         raise HTTPException(400, str(e))
     return {"ok": True}
+
+
+@router.get("/christmas/music/thumb/{name}.jpg")
+async def xmas_music_thumb(name: str, app=Depends(signed_in)):
+    """What one of the backgrounds looks like."""
+    f = await app.xmas_music.thumb(name)
+    if not f:
+        raise HTTPException(404)
+    return FileResponse(f, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.put("/christmas/music/behind/{name}")

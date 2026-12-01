@@ -214,6 +214,18 @@ def clip_holidays(f: dict, heard: dict | None) -> set:
     return got
 
 
+XMAS_ADS = 40    # this many Christmas commercials, and a Christmas channel plays nothing else
+
+
+def christmas_ads(ch: dict, pool: list[dict], heard: dict | None) -> list[dict]:
+    """What a Christmas channel of yours has to choose its commercials from: just the Christmas ones, once there are enough of
+    them that a break isn't the same few over and over. (Bumpers are chosen separately, and 25 Days has rules of its own.)"""
+    if ch.get("season") != "christmas" or ch.get("plan") or network_key(ch) == XMAS_MUSIC:
+        return pool
+    got = {f["id"] for f in pool if "bumper" not in (f.get("tags") or []) and "christmas" in clip_holidays(f, heard)}
+    return [f for f in pool if f["id"] in got or "bumper" in (f.get("tags") or [])] if len(got) >= XMAS_ADS else pool
+
+
 def in_season(f: dict, heard: dict | None, active) -> bool:
     hol = clip_holidays(f, heard)
     return not hol or bool(hol & set(active))
@@ -252,7 +264,7 @@ class Builder:
         self.airs = {show_norm(cat.shows[p["show"]].get("title", "")) for p in self.programs.values()
                      if p.get("kind") == "show" and p.get("show") in cat.shows}
         com = ch.get("commercials") or {}
-        pool = filler_pool(ch, cat) if com.get("enabled") else []
+        pool = christmas_ads(ch, filler_pool(ch, cat), heard) if com.get("enabled") else []
         # Bumpers and idents only play in their own places (see _bumper), never as a commercial.
         self.bumpers = [f for f in pool if "bumper" in (f.get("tags") or [])]
         self.filler = [f for f in pool if "bumper" not in (f.get("tags") or [])]

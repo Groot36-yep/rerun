@@ -116,6 +116,12 @@ class App:
                 (ch.setdefault("commercials", {}))["break_style"] = "end"
             self.cfg.data["breaks_between_shows"] = True
             self.cfg.save()
+        if not self.cfg.data.get("xmas_ads"):  # once: the Christmas Channel has commercials (its own can be turned off again)
+            for ch in self.cfg.data.get("channels") or []:
+                if ch.get("season") == "christmas" and not ch.get("plan") and ch.get("auto_key") != channels_mod.XMAS_MUSIC:
+                    (ch.setdefault("commercials", {}))["enabled"] = True
+            self.cfg.data["xmas_ads"] = True
+            self.cfg.save()
         # "rerun report" on this computer shows the diagnostic report using this key.
         self.report_key = secrets.token_urlsafe(24)
         key_file = DATA_DIR / "report.key"

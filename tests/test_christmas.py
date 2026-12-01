@@ -12,7 +12,7 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ["RERUN_DATA"] = tempfile.mkdtemp()
 
-from app import scheduler, seasons, xmas, xmascheck, xmasdata  # noqa: E402
+from app import scheduler, seasons, streaming, xmas, xmascheck, xmasdata  # noqa: E402
 from app import catalog as _catalog  # noqa: E402
 from app.channels import normalize_channel  # noqa: E402
 from app.scheduler import Schedules  # noqa: E402
@@ -151,6 +151,65 @@ def check_review():
     says()
     assert "elf" in seasons.matches(cat, "christmas", {})["movies"], "undone"
     print("your library: OK")
+
+
+async def check_ads():
+    """The Christmas Channel's commercials: only Christmas ones, once there are enough; its own business, nobody else's."""
+    from app import scheduler as sch
+    from app.channels import normalize_channel
+
+    def ad(i, *tags, title="", dur=30.0):
+        return {"id": f"a{i}", "dur": dur, "file": f"/a/{i}.mp4", "part": "", "audio": True, "chapters": [], "tags": list(tags), "src": "folder:/a", "title": title or f"Ad {i}"}
+    merry = [ad(i, "christmas") for i in range(sch.XMAS_ADS - 2)] + [ad(900, title="Coca-Cola Christmas 1998"), ad(901)]
+    plain = [ad(1000 + i) for i in range(200)] + [ad(1300, "halloween")]
+    bumps = [ad(1400, "bumper", "abcfamily"), ad(1401, "bumper", "christmas")]
+    heard = {"a901": {"text": "Give the gift of music this Christmas"}, "a1001": {"text": "Crunchy cereal"}}
+    pool = merry + plain + bumps
+    ch = normalize_channel({"id": "c", "season": "christmas", "seed": 4, "commercials": {"enabled": True, "break_style": "end"}, "rules": [{"type": "holiday", "key": "christmas"}]})
+    ids = lambda fs: {f["id"] for f in fs}      # noqa: E731
+    assert ids(sch.christmas_ads(ch, pool, heard)) == ids(merry + bumps), "something that isn't a Christmas commercial"
+    assert sch.christmas_ads(ch, merry[1:] + plain, heard) == merry[1:] + plain, "with too few, it's the same ones over and over"
+    assert sch.christmas_ads(ch, pool, {"a1001": {"text": "x"}}) == pool, "(that one's only known by what's said in it)"
+    for other in ({**ch, "season": ""}, {**ch, "season": "halloween"}, {**ch, "plan": {"name": "abcfamily25", "year": 2008}}, {**ch, "auto_key": "music:christmas"}):
+        assert sch.christmas_ads(other, pool, heard) == pool
+    # on the air
+    movies = {f"m{i}": {"id": f"m{i}", "title": f"A Christmas {i}", "dur": 5000.0, "file": f"/m/{i}.mp4", "part": "", "audio": True, "chapters": [], "genres": ["Holiday"], "collections": [],
+                        "summary": "Christmas.", "year": 2000, "network": "", "date": "2000-12-01", "rating": ""} for i in range(8)}
+    cat = Catalog({"shows": {}, "episodes": {}, "movies": movies, "filler": {"folder:/a": pool}, "music_videos": {}, "networks": {}})
+    start = datetime(2026, 12, 5, 12).timestamp()
+
+    async def none(_m):
+        return []
+
+    async def aired(c):
+        p = sch.Playout("c")
+        p.blocks.append({"s": start, "e": start})
+        await sch.Builder(c, cat, p.state, none, seasons.DEFAULT_HOLIDAYS, heard).extend(p, start + 10 * 3600)
+        return [x for x in p.items if x["k"] == "f"]
+    got = await aired(ch)
+    assert len(got) > 15 and {x["m"] for x in got} <= ids(merry + bumps), f"{len(got)} commercials, some not Christmas ones"
+    assert await aired({**ch, "commercials": {**ch["commercials"], "enabled": False}}) == []
+    mgr = streaming.StreamManager.__new__(streaming.StreamManager)
+    mgr._pools, mgr.app = {}, SimpleNamespace(catalog=cat, channel=lambda _c: ch, listener=SimpleNamespace(heard=heard), cfg=SimpleNamespace(data={}),
+                                                    media_input=lambda alt: alt["f"])
+    mgr._is_bad = lambda _k: False
+    for _ in range(60):
+        alt, _src = mgr._stand_in("c", {"m": "a0", "k": "f"}, 29.0)
+        assert alt["m"] in ids(merry), "a stand-in that isn't a Christmas commercial"
+    # once, the Christmas Channel's are turned on; after that it's up to you
+    from app import core, store
+    chans = [{"season": "christmas", "commercials": {"enabled": False}}, {"season": "", "commercials": {"enabled": False}},
+             {"season": "christmas", "plan": {"name": "abcfamily25"}, "commercials": {"enabled": False}}, {"season": "christmas", "auto_key": "music:christmas", "commercials": {"enabled": False}}]
+    cfg = store.load_config()
+    cfg.data.update(channels=chans, breaks_between_shows=True)
+    cfg.data.pop("xmas_ads", None)
+    cfg.save()
+    a = core.App(1)
+    assert [c["commercials"]["enabled"] for c in a.cfg.data["channels"]] == [True, False, False, False] and a.cfg.data["xmas_ads"]
+    a.cfg.data["channels"][0]["commercials"]["enabled"] = False
+    a.cfg.save()
+    assert not core.App(1).cfg.data["channels"][0]["commercials"]["enabled"], "you turned them off, and they came back on"
+    print("its commercials: OK")
 
 
 def check_slashers():
@@ -518,6 +577,7 @@ async def main():
     check_judge()
     check_review()
     check_slashers()
+    await check_ads()
     check_find()
     await check_replan()
     await check_shelf()

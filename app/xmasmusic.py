@@ -1,6 +1,6 @@
-"""A Christmas music channel, out of a playlist of yours in Plex.
+"""A Christmas music channel, out of a folder of your music, or a playlist, in Plex.
 
-You choose the playlist. Every song in it is looked up, and its real music video is found the same strict way as MTV's are
+You choose which. Every song in it is looked up, and its real music video is found the same strict way as MTV's are
 (music.py); you see what was found before anything's downloaded. A song that has no video can play anyway: your own copy of
 it, from Plex, over a fire, a village in the snow or your photographs of lights (xmasscenes.py). All of it's kept in
 "music videos/Christmas/" in Rerun's data folder, which plays on the Christmas music channel and nowhere else.
@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 
 from . import music, quiet, xmasscenes, xmaskit
@@ -29,6 +30,25 @@ BEFORE_AI = "20220101"      # what's posted from here on might not have been mad
 TAKE, SKIP = 300, 20        # how much of a long video is taken, and from how far in
 START, SAY, BEFORE_END = 5.0, 10.0, 14.0    # what's playing: from 5 s in, for 10 s; and again, from 14 s before the end
 CHRISTMASSY = re.compile(r"christmas|xmas|x-mas|holiday|noel|navidad|yule|santa|winter", re.I)
+
+
+_VIDEO = re.compile(r"https://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/)|youtu\.be/)([A-Za-z0-9_-]{11})(?:[?&#].*)?")
+
+
+_FOLDER = re.compile(r"christmas|\bx-?mas\b|\bnoel\b|navidad|yuletide|\bholiday (music|songs|hits)", re.I)
+
+
+def path_of(t: dict) -> str:
+    return next((p["file"] for m in t.get("Media") or [] for p in m.get("Part") or [] if p.get("file")), "")
+
+
+def folder_of(path: str) -> str:
+    """The Christmas folder a song's in: the outermost one named for it ("/music/Christmas Music", for what's anywhere in there)."""
+    parts = re.split(r"([/\\])", path)
+    for i in range(0, len(parts) - 1, 2):
+        if _FOLDER.search(parts[i]):
+            return "".join(parts[:i + 1])
+    return ""
 
 
 def windows(length: float) -> list[tuple[float, float]]:
@@ -96,6 +116,32 @@ IDEAS: list[dict] = [
     {"id": "fHT8K5Qvfbs", "kind": "Cartoon", "what": "Cartoon Network's snowflakes", "by": "Cartoon Network", "year": 2018},
     {"id": "gTfPgNqf5Ys", "kind": "Games", "what": "Minecraft's holiday fireplace", "by": "Minecraft", "year": 2016},
     {"id": "y5wv7UAtTA4", "kind": "Retro", "what": "A fire on an 80s Macintosh", "by": "Fireplace For Your Home & Ambient Scenery", "year": 2017},
+    {"id": "_tV5LEBDs7w", "kind": "Drawn", "what": "Lofi Girl's cozy winter room", "by": "Lofi Girl", "year": 2021},
+    {"id": "xES3W19nONc", "kind": "Drawn", "what": "Studying by the Christmas tree", "by": "HELLO LOFI", "year": 2020},
+    {"id": "zdWBdRNLAwE", "kind": "Drawn", "what": "Window seat, tree and fire", "by": "Christian Lofi Girl", "year": 2021},
+    {"id": "VRSfFmZan24", "kind": "Drawn", "what": "A Christmas market at night", "by": "Music Addiction", "year": 2018},
+    {"id": "yTR6lw6bIxc", "kind": "Drawn", "what": "Painted fireplace with stockings", "by": "Taylor Cox", "year": 2018},
+    {"id": "q5Zj7fnCvxE", "kind": "Drawn", "what": "A bright cartoon fire", "by": "Glajdus", "year": 2020},
+    {"id": "3Xfm2wmNZdw", "kind": "Drawn", "what": "A soft pink fire", "by": "Bird Witch", "year": 2019},
+    {"id": "YdOHyk3aM_E", "kind": "Drawn", "what": "A painted cottage in the snow", "by": "The Magic of Life", "year": 2021},
+    {"id": "Vqefb2pCCrs", "kind": "Pixel art", "what": "A pixel Christmas tree", "by": "GIFs Milkshake", "year": 2021},
+    {"id": "Y7YurrKLuf8", "kind": "Pixel art", "what": "An NES fireplace", "by": "TheThorns “TheThorns”", "year": 2016},
+    {"id": "KJKIMYWtatI", "kind": "Stop motion", "what": "A LEGO house in the snow", "by": "LEGO", "year": 2020},
+    {"id": "ajrOSy4wAMQ", "kind": "Cartoon", "what": "Pixar's fireplace", "by": "Pixar", "year": 2018},
+    {"id": "7-f9JKqFyr8", "kind": "Cozy rooms", "what": "A living room in Whoville", "by": "Relax Portal", "year": 2021},
+    {"id": "kJhmK6kXqr4", "kind": "Cozy rooms", "what": "A Christmas coffee shop", "by": "Cozy Corner", "year": 2020},
+    {"id": "42omQ18vgnk", "kind": "Cozy rooms", "what": "A cabin under the stars", "by": "Rainbow", "year": 2020},
+    {"id": "3TTOMTqrBX4", "kind": "Hogwarts & hobbits", "what": "Christmas in the Great Hall", "by": "ASMR rooms", "year": 2016},
+    {"id": "4x4SdRNU0dg", "kind": "Hogwarts & hobbits", "what": "A Hogwarts room with a tree", "by": "ASMR rooms", "year": 2018},
+    {"id": "IY-57AvSQd4", "kind": "Hogwarts & hobbits", "what": "Gryffindor common room", "by": "Ambient Worlds", "year": 2021},
+    {"id": "m8V-KpzvBxA", "kind": "Hogwarts & hobbits", "what": "Christmas at Grimmauld Place", "by": "ASMR rooms", "year": 2019},
+    {"id": "OPja3GTyCGA", "kind": "Hogwarts & hobbits", "what": "A hobbit hole at Christmas", "by": "DREAM ALLIANCE", "year": 2021},
+    {"id": "tj0HXZ0PFwk", "kind": "Games", "what": "Club Penguin at Christmas", "by": "Blitzen", "year": 2020},
+    {"id": "RLAeqeX1FAo", "kind": "Games", "what": "Building a snowman", "by": "Yumiru beats ♥ slow", "year": 2021},
+    {"id": "UKBXxbzOWUc", "kind": "Retro", "what": "An 8-bit fire on an old TV", "by": "Fireplace For Your Home & Ambient Scenery", "year": 2017},
+    {"id": "K-8Zxy0KJEI", "kind": "Real", "what": "Snow globes", "by": "Relax with TV Backgrounds", "year": 2021},
+    {"id": "9XMGMjcTWrY", "kind": "Real", "what": "A Polar Express model village", "by": "Titans Arc", "year": 2020},
+    {"id": "wNOFn2aXF1A", "kind": "Real", "what": "A Department 56 village and train", "by": "Dan Kuzma", "year": 2017},
 ]
 
 
@@ -103,6 +149,7 @@ class XmasMusic:
     """Shares MusicFinder's index, progress and turn-taking: they both use YouTube, so only one works at a time."""
     def __init__(self, app):
         self.app = app
+        self._folders: tuple | None = None
 
     @property
     def m(self) -> music.MusicFinder:
@@ -118,6 +165,27 @@ class XmasMusic:
         plex = self.app.plex()
         got = await plex.playlists() if plex else []
         return sorted(got, key=lambda p: (not CHRISTMASSY.search(p["title"]), p["title"].lower()))
+
+    async def tracks(self):
+        """Every song in your music libraries, as Plex has it."""
+        plex = self.app.plex()
+        for sec in await plex.sections() if plex else []:
+            if sec["type"] == "artist":
+                async for t in plex.items(sec["id"], 10):
+                    yield t
+
+    async def folders(self, again: bool = False) -> list[dict]:
+        """The Christmas folders in your music, the fullest first: [{"id", "title", "path", "count"}]. Remembered for a while:
+        Plex has to list every song to find them."""
+        if again or not self._folders or time.monotonic() - self._folders[0] > 900:
+            n: dict[str, int] = {}
+            async for t in self.tracks():
+                f = folder_of(path_of(t))
+                if f:
+                    n[f] = n.get(f, 0) + 1
+            out = [{"id": "folder:" + f, "title": re.split(r"[/\\]", f)[-1], "path": f, "count": c} for f, c in n.items()]
+            self._folders = (time.monotonic(), sorted(out, key=lambda x: (-x["count"], x["path"].lower())))
+        return self._folders[1]
 
     def fireside(self, rec: dict) -> bool:
         return fireside_file(rec).is_file()
@@ -147,8 +215,11 @@ class XmasMusic:
     def start(self, pid: str, title: str = ""):
         if not self.app.plex():
             raise ValueError("Connect Plex first")
-        if not re.fullmatch(r"\d{1,12}", str(pid)):
-            raise ValueError("Choose a playlist")
+        if str(pid).startswith("folder:"):
+            if not any(f["id"] == pid for f in (self._folders or (0, []))[1]):
+                raise ValueError("Choose a folder")
+        elif not re.fullmatch(r"\d{1,12}", str(pid)):
+            raise ValueError("Choose a folder or a playlist")
         from . import youtube
         if not youtube.available():
             raise ValueError("The YouTube downloader isn't installed. Run “rerun update” on the server.")
@@ -156,11 +227,15 @@ class XmasMusic:
 
     async def _look(self, pid: str, title: str):
         m = self.m
-        m.progress["step"] = "Reading the playlist from Plex"
-        tracks = [t async for t in self.app.plex().playlist_items(pid)]
+        if pid.startswith("folder:"):
+            m.progress["step"] = "Reading the folder from Plex"
+            tracks = [t async for t in self.tracks() if "folder:" + folder_of(path_of(t)) == pid]
+        else:
+            m.progress["step"] = "Reading the playlist from Plex"
+            tracks = [t async for t in self.app.plex().playlist_items(pid)]
         songs = songs_from(tracks)
         if not songs:
-            raise ValueError("Plex says that playlist has no songs in it")
+            raise ValueError("Plex says there are no songs in it")
         self.conf()["playlist"] = {"id": pid, "title": title, "count": len(songs)}
         self.app.cfg.save()
         for k in [k for k, r in m.index.items() if r.get("xmas") and k not in songs]:  # taken off the playlist
@@ -255,8 +330,71 @@ class XmasMusic:
                 out.append({**b, "file": str(f)})
         return out
 
+    async def thumb(self, name: str) -> str | None:
+        """A small picture of a background: YouTube's own for a video, a frame of it for one Rerun draws. Kept."""
+        yt = name in {x["id"] for x in IDEAS} | {b["id"] for b in self.backgrounds()}
+        if not yt and name not in xmasscenes.SCENES:
+            return None
+        pic = next(iter(xmaskit.photos()), None) if name == "lights" else None
+        f = SCENES / "thumbs" / (f"{name}.jpg" if yt else f"{name}-{xmasscenes.V}-{hashlib.sha1(str(pic).encode()).hexdigest()[:6]}.jpg")
+        if f.is_file():
+            return str(f)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f".{f.name}.{os.getpid()}")
+        try:
+            if yt:
+                import httpx
+                async with httpx.AsyncClient(timeout=12) as c:
+                    for which in ("mq2", "mqdefault"):     # a frame from the middle of it, rather than its cover
+                        r = await c.get(f"https://i.ytimg.com/vi/{name}/{which}.jpg")
+                        if r.status_code == 200:
+                            break
+                if r.status_code != 200 or not r.content.startswith(b"\xff\xd8"):
+                    return None
+                tmp.write_bytes(r.content)
+            else:
+                cmd = quiet.nice([sys.executable, "-m", "app.xmasscenes", "still"])
+                proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(Path(__file__).resolve().parent.parent), stdin=asyncio.subprocess.PIPE,
+                                                            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                await asyncio.wait_for(proc.communicate(json.dumps({"name": name, "photo": str(pic or ""), "file": str(tmp)}).encode()), 60)
+                if proc.returncode != 0:
+                    return None
+            os.replace(tmp, f)
+            return str(f)
+        except Exception as e:
+            log.info("No picture of %s (%s)", name, e.__class__.__name__)
+            return None
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def start_backgrounds(self, urls: list[str], newer: bool = False):
+        if len(urls) == 1:
+            return self.start_background(urls[0], newer)
+        have = {b["id"] for b in self.backgrounds()}
+        ids = [m[1] for u in dict.fromkeys(urls) if (m := _VIDEO.fullmatch(u.strip())) and m[1] not in have]
+        if not ids:
+            raise ValueError("You've already got those")
+        from . import youtube
+        if not youtube.available():
+            raise ValueError("The YouTube downloader isn't installed. Run “rerun update” on the server.")
+        self.m._begin(self._several, ids, newer)
+
+    async def _several(self, ids: list[str], newer: bool):
+        got = 0
+        for n, vid in enumerate(ids):
+            if self.m.stop:
+                break
+            try:
+                await self._background(vid, newer, (n, len(ids)))
+                got += 1
+            except Exception as e:      # one that can't be had doesn't cost you the others
+                if not self.m.stop:
+                    self.m._note(f"Couldn't get {next((x['what'] for x in IDEAS if x['id'] == vid), vid)}: {str(e)[:140]}")
+        self.m.progress.update(done=len(ids), total=len(ids))
+        self.m._note(f"Got {got} of {len(ids)} backgrounds.")
+
     def start_background(self, url: str, newer: bool = False):
-        m = re.fullmatch(r"https://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/)|youtu\.be/)([A-Za-z0-9_-]{11})(?:[?&#].*)?", (url or "").strip())
+        m = _VIDEO.fullmatch((url or "").strip())
         if not m:
             raise ValueError("Paste a link to one YouTube video")
         if any(b["id"] == m[1] for b in self.backgrounds()):
@@ -266,22 +404,24 @@ class XmasMusic:
             raise ValueError("The YouTube downloader isn't installed. Run “rerun update” on the server.")
         self.m._begin(self._background, m[1], newer)
 
-    async def _background(self, vid: str, newer: bool):
+    async def _background(self, vid: str, newer: bool, of: tuple[int, int] | None = None):
         from . import youtube
         m, url = self.m, f"https://www.youtube.com/watch?v={vid}"
-        m.progress.update(total=3, step="Seeing when it was posted")
+        def at(n: int, step: str):
+            m.progress.update(total=of[1] if of else 3, done=of[0] if of else n, step=step)
+        at(0, "Seeing when it was posted")
         info = await asyncio.to_thread(youtube.posted, url)
         if not info["date"]:
             raise ValueError("YouTube didn't say when that was posted")
         if info["date"] >= BEFORE_AI and not newer:
             raise ValueError(f"“{info['title'][:60]}” was posted in {info['date'][:4]}, so it might be AI. Rerun only takes ones from before 2022 unless you say so.")
         long_ = info["duration"] > SKIP * 2 + TAKE
-        m.progress.update(done=1, step=f"Downloading {info['title'][:60]}")
+        at(1, f"Downloading {info['title'][:60]}")
         new = SCENES / "_new"
         try:
             path, _i = await asyncio.to_thread(youtube.download, url, str(new), vid, self.app.ffmpeg.ffmpeg, None, lambda: m.stop, 720,
                                                (SKIP, SKIP + TAKE) if long_ else None)
-            m.progress.update(done=2, step="Getting it ready")
+            at(2, f"Getting {info['title'][:60]} ready")
             OWN_SCENES.mkdir(parents=True, exist_ok=True)
             tmp = OWN_SCENES / f".{vid}.part.mp4"
             cmd = quiet.nice([self.app.ffmpeg.ffmpeg, "-nostdin", "-v", "error", "-y", "-i", "file:" + str(path), "-t", str(TAKE), "-an", "-sn", "-map", "0:v:0",
@@ -305,7 +445,7 @@ class XmasMusic:
         c["backgrounds"] = [b for b in c.get("backgrounds") or [] if b.get("id") != vid] + [
             {"id": vid, "title": info["title"][:120], "by": info["uploader"][:60], "year": int(info["date"][:4])}]
         self.app.cfg.save()
-        m.progress["done"] = 3
+        at(3, "")
         m._note(f"Added {info['title'][:60]}, by {info['uploader'][:40]} ({info['date'][:4]}).")
 
     def remove_background(self, vid: str):

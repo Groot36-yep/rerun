@@ -23,6 +23,7 @@ from pathlib import Path
 from PIL import Image, ImageFilter, ImageStat
 
 from . import images, quiet
+from .ffmpeg import FPS
 from .xmaskit import G, W, blank, ink, photos, pt, put
 from .xmasstyles import STYLES, countdown
 from .xmastunes import TUNES
@@ -30,7 +31,7 @@ from .xmastunes import TUNES
 log = logging.getLogger("rerun.xmaslook")
 
 V = 4
-TV = 2              # goes up when the music channel's looks (xmastunes.py) are drawn differently
+TV = 6              # goes up when the music channel's looks (xmastunes.py) are drawn differently
 LEN = 11.0          # seconds, start to finish
 FOLDER = images.BUG_DIR / "anim" / f"xmas{V}"
 KEEP = 250          # clips kept on disk (a few megabytes each); the ones not used for longest go first
@@ -155,7 +156,8 @@ def render(sp: dict, ffmpeg: str) -> str:
         if sp.get("only") == "still":
             return sp["still"]
     tmp = sp["file"] + f".{os.getpid()}.part"
-    cmd = [ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h * 2}", "-r", str(sp["fps"]), "-i", "-",
+    cmd = [ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h * 2}", "-r", FPS, "-i", "-",      # (the stream's own rate: at 30 a frame would be dropped now and then)
+          
            "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-bf", "0", "-g", "30", "-threads", "2", "-pix_fmt", "yuv420p", "-f", "mp4", tmp]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     tv_y = [round(16 + v * 219 / 255) for v in range(256)]          # the picture in TV range, like the show under it;
@@ -163,11 +165,11 @@ def render(sp: dict, ffmpeg: str) -> str:
     plain = bytes([128]) * (w * h // 4)
     data = last = None
     try:
-        for i in range(round(L * sp["fps"])):
-            t = style.tick(i / sp["fps"], L)
+        for i in range(round(L * 30000 / 1001)):
+            t = style.tick(i * 1001 / 30000, L)
             if data is None or t != last:
                 last = t
-                strip = size(style.frame(t, L))
+                strip = size(style.shown(t, L))
                 a = strip.getchannel("A")
                 y, cb, cr = strip.convert("RGB").convert("YCbCr").split()
                 half = [c.resize((w // 2, h // 2), Image.BOX).point(tv_c).tobytes() for c in (cb, cr)]

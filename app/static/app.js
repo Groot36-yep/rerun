@@ -1072,12 +1072,18 @@ async function viewHolidays() {
       })),
       h("section", { class: "block", style: { marginTop: "38px" } }, blockHead("The calendar", "Coming up first"), r.holidays.map(row)));
   }
-  add(v, h("div", { class: "xmas-row" }, await christmasPanel(), xmasMusicPanel(),
-    h("a", { class: "panel xmas-link", href: "#/25days" },
-      h("div", { class: "eyebrow" }, "ABC Family, December 1–25"),
-      h("h2", null, "25 Days of Christmas"),
-      h("p", { class: "lede" }, "The real schedule, the real commercials, and a list of what you still need."),
-      h("span", { class: "btn" }, "Open 25 Days"))));
+  add(v, h("div", { class: "xmas-row" }, await christmasPanel(),
+    h("div", { class: "xmas-side" },
+      h("a", { class: "panel xmas-link", href: "#/xmasmusic" },
+        h("div", { class: "eyebrow" }, "Christmas, the MTV way"),
+        h("h2", null, "Christmas music"),
+        h("p", { class: "lede" }, "A music channel out of your own Christmas songs."),
+        h("span", { class: "btn" }, "Set it up")),
+      h("a", { class: "panel xmas-link", href: "#/25days" },
+        h("div", { class: "eyebrow" }, "ABC Family, December 1–25"),
+        h("h2", null, "25 Days of Christmas"),
+        h("p", { class: "lede" }, "The real schedule, the real commercials, and a list of what you still need."),
+        h("span", { class: "btn" }, "Open 25 Days")))));
   v.append(body);
   load();
 }
@@ -1265,6 +1271,9 @@ async function christmasPanel() {
           try { await api("PUT", `/api/channels/${c.id}`, { xlook: val }); toast(val ? "Christmas look on" : "Back to each network's look"); }
           catch (x) { toast(x.message, true); }
         }))),
+      r.channels.length ? h("p", { class: "hint" }, r.ads >= r.ads_enough
+        ? `Commercials: only Christmas ones. You have ${r.ads}.`
+        : `Commercials: Christmas ones first. You have ${r.ads}; with ${r.ads_enough} it plays nothing else. Find more on the Commercials page.`) : null,
       r.channels.some((c) => c.xlook) ? xmasLooks() : null,
       h("details", { class: "subpanel" },
         h("summary", null, `Christmas essentials: you have ${r.have} of ${r.total}`),
@@ -1281,67 +1290,154 @@ async function christmasPanel() {
 
 // ================================================================ the Christmas music channel (xmasmusic.py)
 
-function xmasMusicPanel() {
-  const box = h("section", { class: "panel xmas-panel" });
-  let timer = 0, lists = null, pick = "", gb = 10, link = "";
+async function viewXmasMusic() {
+  const v = shell("#/holidays");
+  document.title = "Christmas music · Rerun";
   const base = "/api/christmas/music";
-  const act = async (path, body, said, method = "POST") => {
-    try { await api(method, base + path, body); if (said) toast(said); } catch (x) { toast(x.message, true); }
-    load();
+  let d, b, lists = null, pick = "", gb = 10, link = "", kind = "All", show = "All", timer = 0, was = false;
+  const want = new Set();
+  const status = h("div", { class: "xm-status", "aria-live": "polite" });
+  const head = h("div"), one = h("section", { class: "panel xm-step" }), two = h("section", { class: "panel xm-step" }),
+    three = h("section", { class: "panel xm-step" }), four = h("section", { class: "panel xm-step" });
+  add(v, head, status, one, two, three, four);
+  const call = async (path, body, said, method = "POST") => {
+    try { await api(method, base + path, body); if (said) toast(said); return true; } catch (x) { toast(x.message, true); return false; } finally { await load(); }
   };
+  const step = (n, title, hint) => h("div", { class: "xm-head" }, h("span", { class: "xm-n", "aria-hidden": "true" }, String(n)),
+    h("div", null, h("h2", null, title), hint ? h("p", { class: "hint" }, hint) : null));
   const load = async () => {
     clearTimeout(timer);
-    let d, b;
-    try { [d, b] = await Promise.all([api("GET", base), api("GET", base + "/behind")]); } catch (x) { fill(box, h("p", { class: "error" }, x.message)); return; }
-    if (!lists) { try { lists = (await api("GET", base + "/playlists")).playlists; } catch { lists = []; } }
-    if (!pick) pick = (d.playlist && d.playlist.id) || (lists[0] && lists[0].id) || "";
-    const p = d.progress, busy = p.running, S = d.songs;
-    const on = S.filter((s) => !s.off);
-    const get = on.filter((s) => s.video && !s.have);
-    const fire = on.filter((s) => !s.have && !s.fireside && !s.video && s.can);
-    const name = (id) => (lists.find((l) => l.id === id) || {}).title || "";
-    const state = (s) => s.have ? "its video" : s.fireside ? "by the fire" : s.video ? "video found" : s.can ? `no video${s.why ? ` (${s.why})` : ""}` : "Plex has no file for it";
-    fill(box,
-      h("div", { class: "eyebrow" }, "Christmas, the MTV way"),
-      h("h2", null, "The Christmas music channel"),
-      h("p", { class: "lede" }, "Choose a Christmas playlist from Plex. Rerun finds each song's real music video; songs that never had one play over something cozy. What's playing comes up on a record, a gift tag, a sweater or a mixtape."),
-      lists.length ? h("div", { class: "row" },
-        select(lists.map((l) => [l.id, `${l.title} (${l.count})`]), pick, (v) => { pick = v; }, { class: "inline", "aria-label": "Playlist" }),
-        h("button", { class: "btn primary", disabled: busy, onclick: () => act("/look", { playlist: pick, title: name(pick) }, "Looking up its songs") }, S.length ? "Look again" : "Find its videos"))
-        : h("p", { class: "hint" }, "Plex has no music playlists that Rerun can see. Make one in Plex, then come back."),
-      busy ? h("div", { class: "row" }, h("span", { class: "hint" }, p.step, p.total ? ` (${p.done} of ${p.total})` : ""), h("button", { class: "btn small", onclick: () => api("POST", "/api/music/stop", {}) }, "Stop")) : null,
-      p.error ? h("p", { class: "error" }, p.error.replace(/^\w+: /, "")) : null,
-      !busy && p.log.length ? h("p", { class: "hint" }, p.log[p.log.length - 1]) : null,
-      S.length ? h("details", { class: "subpanel" },
-        h("summary", null, `${S.length} songs: ${S.filter((s) => s.have).length} with their video, ${S.filter((s) => s.fireside).length} by the fire, ${get.length} to download`),
-        h("div", { class: "music-list" }, S.map((s) => h("label", { class: "music-row" + (s.off ? " is-off" : "") },
-          h("input", { type: "checkbox", checked: !s.off, disabled: busy, onchange: (e) => act("/off", { keys: [s.key], off: !e.target.checked }) }),
-          h("span", null, h("b", null, s.title), ` ${s.artist}`),
-          s.video ? h("a", { href: s.video.url, target: "_blank", rel: "noreferrer" }, "Watch") : null,
-          h("small", { class: "muted" }, state(s)))))) : null,
-      S.length ? h("div", { class: "row" },
-        h("button", { class: "btn primary", disabled: busy || !get.length, onclick: () => act("/download", { keys: get.map((s) => s.key), budget_gb: gb }, "Downloading in the background") }, `Download ${get.length} videos`),
-        select([[5, "up to 5 GB"], [10, "up to 10 GB"], [25, "up to 25 GB"]].map(([v, l]) => [String(v), l]), String(gb), (v) => { gb = Number(v); }, { class: "inline", "aria-label": "Space" }),
-        h("button", { class: "btn", disabled: busy || !fire.length, onclick: () => act("/fireside", { keys: fire.map((s) => s.key) }, "Making them in the background") }, `Play ${fire.length} by the fire`)) : null,
-      h("details", { class: "subpanel" },
-        h("summary", null, "What's behind the songs with no video"),
-        h("p", { class: "hint" }, "They take turns. Songs already made keep the one they have."),
-        b.built_in.map((x) => toggle(x.label, x.on, (v) => act(`/behind/${x.key}`, { on: v }, "", "PUT"))),
-        b.yours.map((x) => h("div", { class: "row" }, toggle(`${x.title}, by ${x.by} (${x.year})`, x.on, (v) => act(`/behind/${x.id}`, { on: v }, "", "PUT")),
-          h("button", { class: "btn small quiet", onclick: () => act(`/behind/${x.id}`, undefined, "Removed", "DELETE") }, "Remove"))),
-        h("h3", null, "By real artists, from before there was AI video"),
-        h("ul", { class: "want-list" }, b.ideas.filter((x) => !x.have).map((x) => h("li", null, `${x.what} · ${x.kind} · ${x.by}, ${x.year} `,
-          h("a", { href: `https://www.youtube.com/watch?v=${x.id}`, target: "_blank", rel: "noreferrer" }, "Watch"), " ",
-          h("button", { class: "btn small", disabled: busy, onclick: () => act("/behind", { url: `https://www.youtube.com/watch?v=${x.id}` }, "Getting it") }, "Get it")))),
-        h("div", { class: "row" },
-          h("input", { type: "url", placeholder: "Or paste a YouTube link", value: link, oninput: (e) => { link = e.target.value; } }),
-          h("button", { class: "btn small", disabled: busy, onclick: () => act("/behind", { url: link }, "Checking when it was posted") }, "Add it"))),
-      d.channel ? h("p", { class: "hint" }, `It's on channel ${d.channel.number}.`)
-        : h("button", { class: "btn primary", disabled: d.ready < 8, onclick: () => act("/channel", {}, "Made the channel") }, d.ready < 8 ? `Make the channel (${d.ready} of 8 songs so far)` : "Make the channel"));
-    if (busy) timer = setTimeout(() => { if (box.isConnected) load(); }, 2500);
+    if (!v.isConnected) return;
+    try {
+      [d, b] = await Promise.all([api("GET", base), api("GET", base + "/behind")]);
+    } catch (x) { fill(status, h("p", { class: "error" }, x.message)); return; }
+    draw();
+    if (!lists) look();
   };
+  const look = async (again) => {     // what there is to choose from: Plex has to list all your music, so the page doesn't wait for it
+    if (again) { lists = null; draw(); }
+    try { const r = await api("GET", `${base}/playlists${again ? "?again=true" : ""}`); lists = [...r.folders.map((f) => ({ ...f, kind: "Folder" })), ...r.playlists.map((l) => ({ ...l, kind: "Playlist" }))]; }
+    catch (x) { lists = []; toast(x.message, true); }
+    if (!v.isConnected) return;
+    if (!pick) pick = (d.playlist && lists.some((l) => l.id === d.playlist.id) && d.playlist.id) || (lists[0] && (lists[0].kind === "Folder" || /christmas|xmas/i.test(lists[0].title)) ? lists[0].id : "");
+    draw();
+  };
+  const tick = async () => {      // while it's working: just how far it's got, so nothing under your hand moves
+    if (!v.isConnected) return;
+    try { d = await api("GET", base); } catch { timer = setTimeout(tick, 4000); return; }
+    if (d.progress.running) { drawStatus(); timer = setTimeout(tick, 2000); } else load();
+  };
+  const drawStatus = () => {
+    const p = d.progress;
+    if (p.running) {
+      was = true;
+      fill(status, h("div", { class: "xm-working" },
+        h("div", null, h("b", null, p.step || "Working…"), p.total ? h("span", { class: "muted" }, ` ${p.done} of ${p.total}`) : null),
+        h("button", { class: "btn small", onclick: () => api("POST", "/api/music/stop", {}) }, "Stop"),
+        h("progress", { max: p.total || 1, value: p.total ? p.done : 0 })));
+    } else if (p.error) fill(status, h("p", { class: "error" }, p.error.replace(/^\w+: /, "")));
+    else fill(status, was && p.log.length ? h("p", { class: "xm-done" }, p.log[p.log.length - 1]) : null);
+  };
+  const thumb = (id) => `${base}/thumb/${encodeURIComponent(id)}.jpg`;
+  const card = (id, title, sub, o) => h("div", { class: "xm-card" + (o.on ? " on" : "") },
+    h("button", { class: "xm-pic", "aria-pressed": o.on ? "true" : "false", disabled: o.disabled, onclick: o.click },
+      h("img", { src: thumb(id), alt: "", loading: "lazy" }), h("span", { class: "xm-tick" }, o.on ? o.yes : o.no)),
+    h("b", null, title), h("span", { class: "muted" }, sub), h("span", { class: "xm-links" }, o.links));
+  const watch = (id) => h("a", { href: `https://www.youtube.com/watch?v=${id}`, target: "_blank", rel: "noreferrer" }, "Watch it");
+
+  const drawGet = (el) => {
+    el.classList.toggle("up", want.size > 0);
+    fill(el,
+    h("button", { class: "btn primary", disabled: !want.size || d.progress.running, onclick: async () => {
+      const urls = [...want].map((id) => `https://www.youtube.com/watch?v=${id}`);
+      if (await call("/behind", { urls }, "Getting them")) { want.clear(); draw(); }
+    } }, want.size ? `Get ${plural(want.size, "background")}` : "Click the ones you like"),
+    want.size ? h("button", { class: "btn", onclick: () => { want.clear(); drawThree(); } }, "Clear") : null);
+  };
+
+  const drawThree = () => {
+    const busy = d.progress.running;
+    const ideas = b.ideas.filter((x) => !x.have), kinds = ["All", ...new Set(ideas.map((x) => x.kind))];
+    if (!kinds.includes(kind)) kind = "All";
+    const bar = h("div", { class: "xm-bar" });
+    fill(three, step(3, "Choose the backgrounds", "A song that never had a video plays over one of these. They take turns."),
+      h("h3", null, "Yours"),
+      h("div", { class: "xm-grid" },
+        b.yours.map((x) => card(x.id, x.title, `${x.by}, ${x.year}`, { on: x.on, yes: "In use", no: "Off", click: () => call(`/behind/${x.id}`, { on: !x.on }, "", "PUT"),
+          links: [h("button", { class: "link", disabled: busy, onclick: () => call(`/behind/${x.id}`, undefined, "Removed", "DELETE") }, "Remove")] })),
+        b.built_in.map((x) => card(x.key, x.label, "Comes with Rerun", { on: x.on, yes: "In use", no: "Off", click: () => call(`/behind/${x.key}`, { on: !x.on }, "", "PUT") }))),
+      ideas.length ? h("h3", null, "More, made by real people") : null,
+      ideas.length ? h("p", { class: "hint" }, "Every one was posted before 2022, before there was AI video.") : null,
+      ideas.length ? h("div", { class: "xm-chips", role: "group", "aria-label": "Kind" }, kinds.map((k) => h("button", { class: "xm-chip" + (k === kind ? " on" : ""), "aria-pressed": k === kind ? "true" : "false",
+        onclick: () => { kind = k; drawThree(); } }, k))) : null,
+      h("div", { class: "xm-grid" }, ideas.filter((x) => kind === "All" || x.kind === kind).map((x) => card(x.id, x.what, `${x.by}, ${x.year}`,
+        { on: want.has(x.id), yes: "Picked", no: "Pick", disabled: busy, links: [watch(x.id)],
+          click: (e) => {
+            const c = e.currentTarget, on = !want.has(x.id);
+            if (on) want.add(x.id); else want.delete(x.id);
+            c.setAttribute("aria-pressed", String(on)); c.closest(".xm-card").classList.toggle("on", on); c.querySelector(".xm-tick").textContent = on ? "Picked" : "Pick";
+            drawGet(bar);
+          } }))),
+      ideas.length ? bar : null,
+      h("details", { class: "xm-own" }, h("summary", null, "Add one of your own from YouTube"),
+        h("form", { class: "xm-form", onsubmit: async (e) => { e.preventDefault(); if (link.trim() && await call("/behind", { url: link.trim() }, "Checking when it was posted")) { link = ""; } } },
+          h("input", { type: "url", placeholder: "https://www.youtube.com/watch?v=…", value: link, "aria-label": "YouTube link", oninput: (e) => { link = e.target.value; } }),
+          h("button", { class: "btn", type: "submit", disabled: busy }, "Add it")),
+        h("p", { class: "hint" }, "Videos posted in 2022 or later are turned down, since they could be AI.")));
+    drawGet(bar);
+  };
+
+  const draw = () => {
+    const busy = d.progress.running, S = d.songs, on = S.filter((s) => !s.off);
+    const get = on.filter((s) => s.video && !s.have), fire = on.filter((s) => !s.have && !s.fireside && !s.video && s.can);
+    const ready = S.filter((s) => s.have || s.fireside).length, name = (id) => ((lists || []).find((l) => l.id === id) || {}).title || "";
+    fill(head, pageHead("Holidays", "Christmas music channel",
+      "Music videos for your Christmas songs. The ones that never had a video play over a cozy scene.",
+      d.channel ? h("a", { class: "btn", href: `#/channel/${d.channel.id}` }, `It's on channel ${d.channel.number}`) : null));
+    drawStatus();
+    const go = h("button", { class: "btn primary", disabled: !pick || busy, onclick: () => call("/look", { playlist: pick, title: name(pick) }, "Looking up its songs") }, S.length ? "Look again" : "Find its videos");
+    fill(one, step(1, "Choose your Christmas music", d.playlist && d.playlist.title ? `You chose ${d.playlist.title}: ${plural(d.playlist.count, "song")}.` : "A folder of your music, or a playlist, in Plex."),
+      !lists ? h("p", { class: "muted" }, "Looking through your music for a Christmas folder…")
+        : lists.length ? h("div", { class: "xm-sources", role: "radiogroup", "aria-label": "Your Christmas music" }, lists.map((l) => h("label", { class: "xm-source" + (l.id === pick ? " on" : "") },
+          h("input", { type: "radio", name: "xm-source", checked: l.id === pick, disabled: busy, onchange: () => { pick = l.id; draw(); } }),
+          h("span", { class: "xm-name" }, h("b", null, l.title), h("span", { class: "muted" }, l.kind === "Folder" ? l.path : "Playlist")),
+          h("span", { class: "xm-tag" }, plural(l.count, "song")))))
+        : h("p", null, "Rerun didn't find a folder with Christmas in its name in your Plex music, or any playlists."),
+      h("div", { class: "xm-form" }, go, lists ? h("button", { class: "btn", disabled: busy, onclick: () => look(true) }, "Look for folders again") : null));
+
+    const what = (s) => s.have ? ["Video ready", "ok"] : s.fireside ? ["Scene ready", "ok"] : s.video ? ["Video found", "new"] : s.can ? ["No video", ""] : ["No file in Plex", ""];
+    const tabs = { All: S, "Video found": S.filter((s) => s.video && !s.have), "No video": S.filter((s) => !s.video && !s.have && !s.fireside), Ready: S.filter((s) => s.have || s.fireside) };
+    if (!tabs[show]) show = "All";
+    two.hidden = !S.length;
+    if (S.length) {
+      fill(two, step(2, "Check what it found", "Nothing's downloaded until you say so. Untick any that are wrong."),
+        h("div", { class: "xm-chips", role: "group", "aria-label": "Show" }, Object.entries(tabs).map(([k, l]) => h("button", { class: "xm-chip" + (k === show ? " on" : ""), "aria-pressed": k === show ? "true" : "false",
+          onclick: () => { show = k; draw(); } }, `${k} ${l.length}`))),
+        h("div", { class: "xm-songs" }, tabs[show].map((s) => h("label", { class: "xm-song" + (s.off ? " off" : "") },
+          h("input", { type: "checkbox", checked: !s.off, disabled: busy, onchange: (e) => call("/off", { keys: [s.key], off: !e.target.checked }) }),
+          h("span", { class: "xm-name" }, h("b", null, s.title), h("span", { class: "muted" }, s.artist)),
+          s.video ? h("a", { href: s.video.url, target: "_blank", rel: "noreferrer" }, "Watch") : h("span"),
+          h("span", { class: "xm-tag " + what(s)[1], title: s.why || "" }, what(s)[0])))),
+        h("div", { class: "xm-form" },
+          select([["5", "Use up to 5 GB"], ["10", "Use up to 10 GB"], ["25", "Use up to 25 GB"]], String(gb), (x) => { gb = Number(x); }, { "aria-label": "Space to use" }),
+          h("button", { class: "btn primary", disabled: busy || !get.length, onclick: () => call("/download", { keys: get.map((s) => s.key), budget_gb: gb }, "Downloading") },
+            get.length ? `Download ${plural(get.length, "video")}` : "Nothing left to download")));
+    }
+    drawThree();
+    fill(four, step(4, "Put it on the air"),
+      h("div", { class: "xm-air" },
+        h("div", null, h("b", null, fire.length ? `${plural(fire.length, "song")} with no video` : "Songs with no video"),
+          h("p", { class: "hint" }, "Rerun lays your own copy of each song, from Plex, over the backgrounds you chose.")),
+        h("button", { class: "btn", disabled: busy || !fire.length, onclick: () => call("/fireside", { keys: fire.map((s) => s.key) }, "Making them") }, fire.length ? `Make ${plural(fire.length, "song")}` : "None to make")),
+      h("div", { class: "xm-air" },
+        h("div", null, h("b", null, d.channel ? `Channel ${d.channel.number}` : "The channel"),
+          h("p", { class: "hint" }, d.channel ? `${plural(ready, "song")} ready to play.` : d.ready >= 8 ? `${plural(d.ready, "song")} ready. It's on the air in December.` : `It needs 8 songs. ${d.ready ? plural(d.ready, "song") : "None"} so far.`)),
+        d.channel ? h("a", { class: "btn", href: `#/channel/${d.channel.id}` }, "Open it")
+          : h("button", { class: "btn primary", disabled: d.ready < 8, onclick: () => call("/channel", {}, "Made the channel") }, "Make the channel")));
+    if (busy) timer = setTimeout(tick, 2000);
+  };
+  fill(status, h("p", { class: "muted" }, "Loading…"));
   load();
-  return box;
 }
 
 const fmtHour = (h) => `${(h % 12) || 12}${h < 12 ? "am" : "pm"}`;
@@ -3009,7 +3105,7 @@ async function route() {
   if (ch) return viewChannel(ch[1]);
   const lineupRoute = hash.match(/^#\/lineup\/([a-z0-9]+)$/);
   if (lineupRoute) return viewLineup(lineupRoute[1]);
-  const views = { "#/channels": viewChannels, "#/networks": viewNetworks, "#/holidays": viewHolidays, "#/25days": viewTwentyFive, "#/commercials": viewCommercials, "#/looks": viewLooks, "#/guide": viewGuide,
+  const views = { "#/channels": viewChannels, "#/networks": viewNetworks, "#/holidays": viewHolidays, "#/25days": viewTwentyFive, "#/xmasmusic": viewXmasMusic, "#/commercials": viewCommercials, "#/looks": viewLooks, "#/guide": viewGuide,
     "#/settings": viewSettings, "#/help": viewHelp, "#/plex": viewHelp, "#/status": viewHelp };
   if (views[hash]) return views[hash]();
   location.hash = "#/channels";
