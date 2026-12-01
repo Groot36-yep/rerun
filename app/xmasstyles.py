@@ -396,6 +396,8 @@ class Torn(Style):
         self.note = turned(ink(self._note(), 43, (58, 48, 44), "pen", rough=0.5, seed=3), 1.5)
         who = cutout(job.get("character"), 262, 200, 250)
         self.who = shadow(sticker(who, 7), 9, 0.6, 2, 4, 30)[0] if who else None
+        # the paper slopes down to the right, so a wide picture's further over and higher, or half of it's behind it
+        self.who_at = (988, G - 52) if not who or who.width < 200 else (1280 - 24 - who.width / 2, G - 52 - max(0, 205 - who.height) * 0.6)
 
     def _note(self) -> str:
         n = days(self.job["t"])
@@ -433,7 +435,7 @@ class Torn(Style):
                 q = t - self.red.done - 0.30
                 k = ss(q / 0.42) - 0.05 * math.exp(-4 * max(0, q - 0.42)) * math.sin(14 * max(0, q - 0.42))
                 im = turned(self.who, 5 * (1 - k) - 3)
-                put(s, im, 918 - im.width / 2 + 70, G - 52 - (im.height - 70) * k)
+                put(s, im, self.who_at[0] - im.width / 2, self.who_at[1] - (im.height - 70) * k - (1 - k) * (self.who_at[1] - (G - 52)))
         if t > 0.8:
             self.red.draw(s, t)
         self.kraft.draw(s, t)
@@ -664,8 +666,9 @@ class CutPaper(Style):
         self.who = None
         if who:
             im, p = shadow(sticker(who, 8, self.CREAM), 7, 0.55, 2, 5, 24)
-            self.who = {"im": im, "x": 1000, "base": 386, "foot": im.height - p, "seed": 560}
-        # the star that counts the days, on its thread
+            self.who = {"im": im, "x": 1000 if who.width <= 300 else 1052, "base": 386, "foot": im.height - p, "seed": 560}
+        # the star that counts the days, on its thread: beside whoever's there, not over them
+        self.star_x = 1012 if not who else min(868, round(self.who["x"] - who.width / 2 - 62))
         n = days(job["t"])
         self.n = n
         pts = [(90 + (66 if i % 2 == 0 else 35) * math.sin(math.pi * i / 7 + 0.1), 90 - (66 if i % 2 == 0 else 35) * math.cos(math.pi * i / 7 + 0.1)) for i in range(14)]
@@ -772,7 +775,7 @@ class CutPaper(Style):
             s = t - 0.95
             drop = out(s / 0.5, 2) * (1 - into((t - end - 0.1) / 0.4, 2))
             swing = 13 * math.exp(-0.62 * max(0, s)) * math.sin(3.4 * max(0, s)) + 1.6 * math.sin(1.5 * t)
-            cx, cy = 1012 if not self.who else 868, -60
+            cx, cy = self.star_x, -60
             a = math.radians(swing)
             ln = (176 if not self.who else 148) * drop + 20
             x, y = cx + math.sin(a) * ln, cy + math.cos(a) * ln

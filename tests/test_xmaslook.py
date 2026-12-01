@@ -298,6 +298,21 @@ def check_moves():
     Image.new("RGBA", (1500, 400), (240, 210, 40, 255)).save(wide_)
     w = S.CutPaper(job("Supercalifragilistic", who=wide_))
     assert w.who["x"] - w.who["im"].width / 2 > w.clear - 10 and w.who["im"].width < 480, "a very wide one's on the title"
+    # the star hangs beside whoever's there, not over them, and they're all on the screen
+    for shape in ((300, 400), (900, 600), (1200, 880), (1500, 600)):
+        Image.new("RGBA", shape, (240, 210, 40, 255)).save(wide_)
+        w = S.CutPaper(job("Elf", who=wide_))
+        left, right = w.who["x"] - w.who["im"].width / 2, w.who["x"] + w.who["im"].width / 2
+        assert w.star_x + 66 <= left + 48 and w.star_x > 700 and right < K.W + 20, f"{shape}: the star's on them, or they're off the screen: {w.star_x} {left} {right}"
+        # torn paper: it slopes, so a wide one's further over, where it isn't behind it
+        t_ = S.Torn(job("Elf", who=wide_))
+        x0, x1 = t_.who_at[0] - t_.who.width / 2, t_.who_at[0] + t_.who.width / 2
+        assert x1 - 30 <= K.W - 10 and (x0 > 930 or shape == (300, 400)), f"{shape}: {x0} {x1}"
+        f = t_.frame(6.4, 11)
+        got = sum(1 for px_ in f.crop((860, 0, K.W, K.G)).resize((105, 100)).getdata() if abs(px_[0] - 240) < 14 and abs(px_[1] - 210) < 14 and px_[2] < 70)
+        whole = (t_.who.width - 90) * (t_.who.height - 90) / 16
+        assert shape == (300, 400) or got > 0.55 * whole, f"{shape}: it's behind the paper ({got} of {whole:.0f})"
+    assert S.CutPaper(job("Elf")).star_x == 1012
     said, was = [], S.ink
     S.ink = lambda text, *a, **k: (said.append(text), was(text, *a, **k))[1]
     try:
