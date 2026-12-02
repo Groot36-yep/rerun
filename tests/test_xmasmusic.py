@@ -81,7 +81,7 @@ def make_app(tracks):
             return f"http://plex{part}?X-Plex-Token=SECRET"
     started = []
     cfg = types.SimpleNamespace(data={"sources": {"music_videos": []}}, save=lambda: None)
-    app = types.SimpleNamespace(plex=lambda: Plex(), cfg=cfg, finder=None, ffmpeg=types.SimpleNamespace(ffmpeg=FF), started=started,
+    app = types.SimpleNamespace(plex=lambda: Plex(), cfg=cfg, finder=None, ffmpeg=types.SimpleNamespace(ffmpeg=FF, ffprobe=FF.replace("ffmpeg.exe", "ffprobe.exe") if FF.endswith(".exe") else "ffprobe"), started=started,
                                 scanner=types.SimpleNamespace(progress={}, start=lambda manual: started.append(manual)),
                                 local_path=lambda p: p if p and os.path.isfile(p) else None)
     app.music = music.MusicFinder(app)
@@ -113,7 +113,7 @@ async def check_finding():
         return [result("Wham!", "Last Christmas")] if "Wham" in q else []
 
     def download(url, folder, name, *_a, **_k):
-        fetched.append(url)
+        fetched.append(url) if not name.startswith("listen") else None
         os.makedirs(folder, exist_ok=True)
         p = os.path.join(folder, name + ".mp4")
         open(p, "wb").write(b"x" * 50)
@@ -1098,6 +1098,77 @@ async def check_sync():
     print("lined up with your copy: OK")
 
 
+async def check_heard():
+    """Only your recording: the videos found are listened to, and one that's live or another version isn't used."""
+    D = os.path.join(os.environ["RERUN_DATA"], "sync")
+    song, other, plain = (os.path.join(D, n) for n in ("song.wav", "other.wav", "plain.mp4"))
+    live = os.path.join(D, "live.mp4")
+    subprocess.run([FF, "-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=320x240:r=25", "-i", other, "-shortest", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", live], check=True)
+    for f in list((music.OWN / "Christmas").glob("*.*")) + list(M.ORIGINALS.glob("*")):
+        f.unlink()
+    tracks = [track("Alvin", "Chipmunk Song", path=song), track("Wham!", "Last Christmas", path=other), track("No", "Copy")]
+    tracks[2]["Media"] = []
+    app = make_app(tracks)
+    app.ffmpeg.ffprobe = probe = FF.replace("ffmpeg.exe", "ffprobe.exe") if FF.endswith(".exe") else "ffprobe"
+    xm, m = app.xmas_music, app.music
+    m.index.clear()
+    a, w, n_ = (music.key_of(*x) for x in (("Alvin", "Chipmunk Song"), ("Wham!", "Last Christmas"), ("No", "Copy")))
+    vids = {"live0000000": ("Alvin", "Chipmunk Song", 9_000_000, live), "real0000000": ("Alvin", "Chipmunk Song", 100_000, plain),
+            "wham0000000": ("Wham!", "Last Christmas", 1_000_000, plain), "nono0000000": ("No", "Copy", 1_000_000, plain)}
+
+    def search(q, _n):
+        return [{"id": i, "url": "https://www.youtube.com/watch?v=" + i, "title": f"{x[0]} - {x[1]} (Official Video)", "uploader": x[0], "views": x[2], "duration": 120}
+                for i, x in vids.items() if q.startswith(x[0])]
+    calls = []
+
+    def download(url, folder, name, ff, prog=None, stop=None, height=720, part=None, sound=True, listen=False):
+        calls.append((url[-11:], listen))
+        os.makedirs(folder, exist_ok=True)
+        f = os.path.join(folder, name + ".mp4")
+        shutil.copy(vids[url[-11:]][3], f)
+        return f, {"height": 240, "_most": 240}
+    youtube.search, youtube.download, youtube.available = search, download, lambda: True
+    xm.start("2", "x")
+    await m.task
+    A, W, N = m.index[a], m.index[w], m.index[n_]
+    assert m.progress["error"] == "" and A["vid"]["id"] == "real0000000" and A["vid"]["heard"] > 0.9 and A["not"] == ["live0000000"], (m.progress, A)
+    assert "vid" not in W and "different recording" in W["why"] and W["not"] == ["wham0000000"], W
+    assert N["vid"]["id"] == "nono0000000" and "heard" not in N["vid"], "one you've no copy of can't be listened to: it's as before"
+    assert sorted(calls) == [("live0000000", True), ("real0000000", True), ("wham0000000", True)], calls
+    assert not list((music.OWN / "_new").glob("*")), "what it listened to was left behind"
+    calls.clear()
+    xm.start("2", "x")
+    await m.task
+    assert calls == [], "listened again to what it's heard"
+    # downloaded: cut to the song, with your copy for its sound
+    m.start_download([a], 10 ** 9)
+    await m.task
+    A = m.index[a]
+    from app import xmasalign as AL
+    out = music.OWN / A["file"]
+    assert A["sync"]["by"] == "ear" and abs(A["sync"]["at"] - 24) < 0.06 and A["h"] == 240 and A["most"] == 240 and not xm.lower(A), A
+    assert abs(AL.seconds(probe, str(out)) - AL.seconds(probe, song)) < 0.15 and AL.align(FF, probe, song, str(out))["like"] > 0.95
+    # one from before it listened: if it isn't your recording, it goes, and if it is, it's lined up
+    xm.unsync(a)
+    A, W = m.index[a], m.index[w]
+    A["vid"].pop("heard")
+    shutil.copy(plain, music.OWN / "Christmas" / "wham.mp4")
+    W.update(vid={"id": "oldw0000000", "url": "https://www.youtube.com/watch?v=oldw0000000"}, file="Christmas/wham.mp4", h=720)
+    xm.start("2", "x")
+    await m.task
+    A, W = m.index[a], m.index[w]
+    assert "file" not in W and "vid" not in W and W["not"] == ["wham0000000", "oldw0000000"] and not (music.OWN / "Christmas" / "wham.mp4").exists(), W
+    assert any("wasn't your recording" in x for x in m.progress["log"]) and A["sync"]["by"] == "ear" and A["h"] == 240, (m.progress["log"], A)
+    # a link of your own that's another recording is kept, with its own sound
+    vids["mine0000000"] = ("Wham!", "Last Christmas", 1, plain)
+    youtube.posted = lambda url: {"id": url[-11:], "title": "Some upload", "uploader": "x", "date": "2024", "duration": 120.0}
+    xm.start_videos(["https://www.youtube.com/watch?v=mine0000000"], w)
+    await m.task
+    assert m.have(W) and W["vid"]["yours"] and "sync" not in W and any("keeps its own sound" in x for x in m.progress["log"]), (W, m.progress["log"])
+    xm._rescan.cancel()
+    print("only your recording: OK")
+
+
 async def main():
     check_songs()
     await check_plex()
@@ -1108,6 +1179,7 @@ async def main():
     await check_folders()
     await check_own_videos()
     await check_sync()
+    await check_heard()
     await check_channel()
     await check_stream()
     check_looks()

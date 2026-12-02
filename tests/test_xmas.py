@@ -715,6 +715,27 @@ def check_youtube_rules():
                     assert "403" in str(e) and not str(e).startswith("ERROR"), e
                     assert ("rerun update" in str(e)) == bool(youtube.problems()), e
             assert len(tries) == 3, tries
+            # less of a picture than YouTube has: asked again, and the best that came is kept
+            heights = []
+
+            class Low(FakeDL):
+                def extract_info(self, url, download):
+                    tries.append(self.opts["format"])
+                    f = self.opts["outtmpl"].replace(".%(ext)s", ".mp4")
+                    hgt = heights.pop(0)
+                    open(f, "w").write(str(hgt))
+                    return {"title": "ok", "height": hgt, "requested_downloads": [{"filepath": f}],
+                            "formats": [{"vcodec": "none", "height": None}] + [{"vcodec": "avc1", "height": x} for x in (240, 360, 720, 1080)]}
+            yt_dlp.YoutubeDL = Low
+            for got, want, n in (([360, 720], 720, 2), ([720], 720, 1), ([360, 240], 360, 2), ([360, 480, 600], 600, 3), ([240, 240], 240, 2)):
+                heights[:], tries[:] = got, []
+                with tempfile.TemporaryDirectory() as d:
+                    path, info = youtube.download("https://youtu.be/x", d, "v", "", max_height=720)
+                    assert open(path).read() == str(want) and info["height"] == want and info["_most"] == 720 and os.listdir(d) == ["v.mp4"] and len(tries) == n, (got, info, os.listdir(d), tries)
+            heights[:], tries[:] = [0], []
+            with tempfile.TemporaryDirectory() as d:
+                youtube.download("https://youtu.be/x", d, "v", "", listen=True)
+            assert tries == ["wa[vcodec=none]/ba/w"], "it downloaded more than the sound to listen to"
         finally:
             yt_dlp.YoutubeDL, youtube.time.sleep = real_dl, real_sleep
     print(f"YouTube rules: OK (yt-dlp {'installed ' + youtube.version() if youtube.available() else 'not installed'})")

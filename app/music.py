@@ -176,6 +176,12 @@ def judge(song: dict, r: dict) -> tuple[float, str]:
 
 def pick(song: dict, results: list[dict], look=None) -> tuple[dict | None, str]:
     """The best result, or (None, why not). `look(url)` gets the details of one whose uploader isn't listed."""
+    good, why = ranked(song, results, look)
+    return (good[0][0], good[0][1]) if good else (None, why)
+
+
+def ranked(song: dict, results: list[dict], look=None) -> tuple[list[tuple[dict, str]], str]:
+    """Every result that's the song's real video, best first, each with why; and if there are none, why not."""
     good, whys = [], []
     for r in results:
         score, why = judge(song, r)
@@ -189,9 +195,9 @@ def pick(song: dict, results: list[dict], look=None) -> tuple[dict | None, str]:
             whys.append(why)
     if not good:
         close = [w for w in whys if w not in ("another song", "another artist", "not a music video's length")]
-        return None, (max(set(close), key=close.count) if close else "nothing by that name")
-    score, _v, r, why = max(good, key=lambda g: (g[0], g[1]))
-    return {**r, "score": score}, why
+        return [], (max(set(close), key=close.count) if close else "nothing by that name")
+    good.sort(key=lambda g: (g[0], g[1]), reverse=True)
+    return [({**r, "score": score}, why) for score, _v, r, why in good], ""
 
 
 def songs_from(tracks: list[dict], albums: dict[str, dict]) -> dict[str, dict]:
@@ -461,12 +467,16 @@ class MusicFinder:
                 encoding="utf-8")
             if s.get("xmas"):
                 self.app.xmas_music.fresh(s)
-            was, s["file"], s["h"] = s.get("file"), str(dest.relative_to(OWN)).replace(os.sep, "/"), tall
+            was, s["file"], s["h"] = s.get("file"), str(dest.relative_to(OWN)).replace(os.sep, "/"), int((info or {}).get("height") or tall)
+            s["most"] = int((info or {}).get("_most") or 0)       # (the most YouTube has of it, up to what was asked for)
             if was and was != s["file"]:
                 (OWN / was).unlink(missing_ok=True)
                 (OWN / (was + ".mv.json")).unlink(missing_ok=True)
             used += dest.stat().st_size
             got += 1
+            if s.get("xmas"):       # with your own copy of the song for its sound, if it's the same recording
+                self.progress["step"] = f"Lining up {s['artist']} – {s['title']} with your copy"
+                await self.app.xmas_music.after(s)
             await asyncio.to_thread(atomic_write_json, INDEX, self.index)
         shutil.rmtree(OWN / "_new", ignore_errors=True)
         self.progress["done"] = self.progress["total"]

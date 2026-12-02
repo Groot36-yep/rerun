@@ -163,9 +163,13 @@ def expand(url: str, limit: int = 200) -> list[dict]:
 
 
 def download(url: str, folder: str, name: str, ffmpeg: str, on_progress=None, stop=lambda: False,
-             max_height: int = MAX_HEIGHT, part: tuple[float, float] | None = None, sound: bool = True) -> tuple[str, dict]:
+             max_height: int = MAX_HEIGHT, part: tuple[float, float] | None = None, sound: bool = True, listen: bool = False) -> tuple[str, dict]:
     """Download one video as an mp4 (at most max_height lines), to folder/name.mp4. Returns (file, its info). `part`: just
-    that much of it, (from, to) in seconds, so five minutes of a ten-hour video isn't ten hours of download."""
+    that much of it, (from, to) in seconds, so five minutes of a ten-hour video isn't ten hours of download. `listen`: only
+    its sound, as small as it comes, to hear what recording it is.
+
+    YouTube sometimes hands out less than it has (a 360p copy when there's a 720p one): then it's asked again, and the
+    best that came is kept. info["_most"] is the most lines it has, up to max_height."""
     import yt_dlp
     os.makedirs(folder, exist_ok=True)
 
@@ -183,7 +187,14 @@ def download(url: str, folder: str, name: str, ffmpeg: str, on_progress=None, st
            f"bv*[height<={h}]+ba/b[height<={h}]/bv*+ba/b")
     if not sound:  # just the picture, where it comes by itself
         fmt = f"bv[height<={h}][vcodec!^=av01]/bv[height<={h}]/" + fmt
+    if listen:
+        fmt = "wa[vcodec=none]/ba/w"
     last: Exception | None = None
+    low: tuple[str, str, dict] | None = None      # (where it's kept, where it goes, its info): less than YouTube has
+
+    def best() -> tuple[str, dict]:
+        os.replace(low[0], low[1])
+        return low[1], low[2]
     for n, (clients, _why) in enumerate(ATTEMPTS):
         if n and stop():
             break
@@ -206,11 +217,32 @@ def download(url: str, folder: str, name: str, ffmpeg: str, on_progress=None, st
                 raise RuntimeError(quiet.errors[-1] if quiet.errors else "The download didn't produce a video")
             if n:
                 log.info("Downloaded %s on try %s (%s)", url, n + 1, _why)
-            return path, info or {}
+            info = info or {}
+            if not listen:
+                got, most = int(info.get("height") or 0), _most(info, h)
+                info["_most"] = most
+                if got and most and got < most and n + 1 < len(ATTEMPTS) and not stop() and (not low or got > int(low[2].get("height") or 0)):
+                    log.info("%s came in %sp, but YouTube has %sp: asking again", url, got, most)
+                    if low:
+                        os.remove(low[0])
+                    root, ext = os.path.splitext(path)
+                    low = (f"{root}.{got}p{ext}", path, info)
+                    os.replace(path, low[0])
+                    continue
+                if low and got <= int(low[2].get("height") or 0):
+                    os.remove(path)
+                    return best()
+            if low:
+                os.remove(low[0])
+            return path, info
         except yt_dlp.utils.DownloadCancelled:
+            if low:
+                return best()
             raise
         except Exception as e:
             last = e
+            if low:
+                return best()
             if not retryable(str(e)):
                 raise RuntimeError(friendly(str(e))) from e
             if n + 1 < len(ATTEMPTS):
@@ -219,7 +251,14 @@ def download(url: str, folder: str, name: str, ffmpeg: str, on_progress=None, st
                     if stop():
                         break
                     time.sleep(1)
+    if low:
+        return best()
     raise RuntimeError(friendly(str(last or "Stopped")))
+
+
+def _most(info: dict, h: int) -> int:
+    """The most lines of picture YouTube has of it, up to h."""
+    return max((int(f.get("height") or 0) for f in info.get("formats") or [] if f.get("vcodec") not in (None, "none") and int(f.get("height") or 0) <= h), default=0)
 
 
 # Each try asks YouTube again for fresh links: first as yt-dlp normally does, then as other players

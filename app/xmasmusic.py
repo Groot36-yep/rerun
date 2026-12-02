@@ -191,7 +191,7 @@ class XmasMusic:
 
     def lower(self, r: dict) -> bool:
         """It's here, from YouTube, at less than you'd like now. (The first ones were all 480.)"""
-        return bool(r.get("vid")) and not r.get("up") and self.m.have(r) and int(r.get("h") or 480) < self.height()
+        return bool(r.get("vid")) and not r.get("up") and self.m.have(r) and int(r.get("h") or 480) < min(self.height(), int(r.get("most") or 0) or 9999)
 
     def mine(self) -> dict[str, dict]:
         return {k: r for k, r in self.m.index.items() if r.get("xmas")}
@@ -278,14 +278,15 @@ class XmasMusic:
         moved = False
         for n, (k, s) in enumerate(songs.items()):
             old = m.index.get(k) or {}
-            keep = {f: old[f] for f in ("v", "why", "vid", "file", "off", "director", "up", "h", "orig", "sync") if f in old}
+            keep = {f: old[f] for f in ("v", "why", "vid", "file", "off", "director", "up", "h", "most", "orig", "sync", "not") if f in old}
             if old.get("year") and not s["year"]:  # the music library knew what album it's from
                 s.update(year=old["year"], album=old.get("album") or s["album"])
             m.index[k] = {**s, **keep, "label": old.get("label") or "", "xmas": True, "n": n}
             moved |= self._move(m.index[k])
-        todo = [k for k in songs if m.index[k].get("v") != music.V]
+        todo = [k for k in songs if m.index[k].get("v") != music.V or self._unheard(m.index[k])]
         m.progress["total"] = len(todo)
-        found = failed = 0
+        found = failed = gone = 0
+        line: list[str] = []
         for n, k in enumerate(todo):
             if m.stop:
                 break
@@ -295,7 +296,21 @@ class XmasMusic:
                 s.update(v=music.V, why="a live or special version")
                 continue
             try:
-                vid, why = await m.search(s)
+                if self._unheard(s) and m.have(s):     # one from before it was listened to: is it your recording?
+                    m.progress["step"] = f"Listening to {s['artist']} – {s['title']}"
+                    f = music.OWN / s["file"]
+                    s["h"] = await self._tall(f) or s.get("h") or 480
+                    ok, got = await self._hear(self.sound(s), str(self.original(s) or f))
+                    if ok is not False:
+                        s["vid"]["heard"] = round(got.get("share", 0), 2) if ok else 0
+                        line += [k] if ok and not s.get("sync") else []
+                        s["v"] = music.V
+                        continue
+                    s["not"] = [*(s.get("not") or []), s["vid"]["id"]]
+                    self._drop(s)
+                    s.pop("vid")
+                    gone += 1
+                vid, why = await self._find(s)
                 failed = 0
             except Exception as e:
                 failed += 1
@@ -313,8 +328,14 @@ class XmasMusic:
             await asyncio.sleep(music.EVERY)
         m.progress["done"] = m.progress["total"]
         has = sum(1 for k in songs if m.index[k].get("vid"))
+        await asyncio.to_thread(atomic_write_json, music.INDEX, m.index)
+        if gone:
+            m._note(f"{gone} of the videos weren't your recording (live, or another version), so they're gone, and another was looked for." if gone > 1
+                    else "One video wasn't your recording (live, or another version), so it's gone, and another was looked for.")
         m._note(f"{has} of the {len(songs)} songs have a real video.")
-        if moved:
+        if line and not m.stop:        # your copy for the sound, in the ones you have
+            await self._sync(line, None, None, True)
+        elif moved:
             self.app.scanner.start(manual=True)
 
     def _move(self, r: dict) -> bool:
@@ -507,6 +528,99 @@ class XmasMusic:
                 proc.kill()
                 await proc.wait()
 
+    def _unheard(self, r: dict) -> bool:
+        """It has a video Rerun found that nobody's yet heard is your recording."""
+        v = r.get("vid") or {}
+        return bool(v) and not v.get("yours") and not v.get("heard") and (r.get("sync") or {}).get("by") != "ear" and bool(r.get("part") or r.get("path"))
+
+    async def _hear(self, song: str | None, video: str) -> tuple[bool | None, dict]:
+        """(True: the video is your recording, False: it isn't, None: it couldn't be told), and where in it the song is."""
+        if not song:
+            return None, {}
+        got = await self._listen(song, video)
+        if got.get("differ") or (not got.get("why") and got.get("share", 0) < 0.5):
+            return False, got
+        if got.get("why"):
+            log.info("Couldn't listen to %s: %s", video, re.sub(r"X-Plex-Token=[^ &]+", "", got["why"]))
+            return None, got
+        return True, got
+
+    async def _tall(self, f: Path) -> int:
+        try:
+            proc = await asyncio.create_subprocess_exec(self.app.ffmpeg.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=height", "-of", "csv=p=0", str(f),
+                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            out, _e = await asyncio.wait_for(proc.communicate(), 60)
+            return int(out.decode().split()[0])
+        except (OSError, ValueError, IndexError, asyncio.TimeoutError):
+            return 0
+
+    async def _find(self, s: dict) -> tuple[dict | None, str]:
+        """The song's real video, and of those, one that's your recording: not a live one or another version. A few are
+        listened to (just their sound is downloaded for that); if none is yours, it plays by the fire instead."""
+        from . import youtube
+        m, song = self.m, self.sound(s)
+        if not song:
+            return await m.search(s)
+
+        def look(r):
+            return youtube.details(r["url"])
+        tried, why, heard, keep = set(s.get("not") or []), "", 0, None
+        for q in (f"{s['artist']} {s['title']} official music video", f"{s['artist']} - {s['title']} video vevo"):
+            if heard >= 3 or m.stop:
+                break
+            if why or heard:
+                await asyncio.sleep(music.EVERY)
+            good, why2 = await asyncio.to_thread(music.ranked, s, await asyncio.to_thread(youtube.search, q, 8), look)
+            why = why or why2
+            for r, w in good:
+                if r["id"] in tried or heard >= 3 or m.stop:
+                    continue
+                tried.add(r["id"])
+                heard += 1
+                m.progress["step"] = f"Listening to a video of {s['artist']} – {s['title']}"
+                f = None
+                try:
+                    f, _i = await asyncio.to_thread(youtube.download, r["url"], str(music.OWN / "_new"), f"listen [{r['id']}]", self.app.ffmpeg.ffmpeg, None, lambda: m.stop, 144, None, True, True)
+                    ok, got = await self._hear(song, f)
+                except Exception as e:
+                    ok, got = None, {}
+                    log.info("Couldn't listen to %s: %s", r["url"], str(e)[:160])
+                finally:
+                    if f:
+                        Path(f).unlink(missing_ok=True)
+                if ok:
+                    return {**r, "heard": round(got["share"], 2)}, w
+                if ok is False:
+                    s["not"] = [*(s.get("not") or []), r["id"]]
+                    why = "its videos are a different recording than yours (live, or another version)"
+                elif not keep:
+                    keep = ({**r, "heard": 0}, w)       # (couldn't be told: the best one, as before)
+        return keep or (None, why or "nothing by that name")
+
+    async def after(self, r: dict):
+        """Just downloaded: if it's your recording, cut to the song, with your copy for its sound."""
+        name = f"{r['artist']} – {r['title']}"
+        try:
+            ok, got = await self._hear(self.sound(r), str(music.OWN / r["file"]))
+            if ok:
+                await self._apply(r, got, True, None)
+                if r.get("vid"):
+                    r["vid"]["heard"] = r["vid"].get("heard") or round(got["share"], 2)
+            elif ok is False and (r.get("vid") or {}).get("yours"):
+                self.m._note(f"{name}: that video is a different recording than your copy, so it keeps its own sound.")
+            elif ok is False:
+                self.m._note(f"{name}: the video is a different recording than your copy, so it plays by the fire instead.")
+                r["not"] = [*(r.get("not") or []), r["vid"]["id"]]
+                self._drop(r)
+                r.pop("vid", None)
+                r["why"] = "its videos are a different recording than yours (live, or another version)"
+        except Exception as e:
+            self.m._note(f"Couldn't line up {name}: {re.sub(r'X-Plex-Token=[^ &]+', '', str(e))[:160]}")
+
+    async def _apply(self, r: dict, got: dict, sound: bool, length: float | None, by: str = "ear"):
+        await self._cut(r, self.original(r), self.sound(r) if sound else None, got["at"], got["rate"], length)
+        r["sync"] = {"at": round(got["at"], 2), "rate": round(got["rate"], 4), "share": round(got["share"], 2), "sound": sound, "by": by}
+
     async def _sync(self, todo: list[str], at: float | None, to: float | None, sound: bool):
         m, good = self.m, 0
         m.progress["total"] = len(todo)
@@ -529,8 +643,7 @@ class XmasMusic:
                 else:
                     got = {"at": at, "rate": 1.0, "share": 1.0, "like": 0.0}
                 m.progress.update(done=n, step=f"Cutting {name}" if not sound else f"Lining up {name}")
-                await self._cut(r, src, song if sound else None, got["at"], got["rate"], (to - at) if at is not None and to is not None else None)
-                r["sync"] = {"at": round(got["at"], 2), "rate": round(got["rate"], 4), "share": round(got["share"], 2), "sound": sound, "by": "you" if at is not None else "ear"}
+                await self._apply(r, got, sound, (to - at) if at is not None and to is not None else None, "you" if at is not None else "ear")
                 good += 1
                 if at is None and got["share"] < 0.7:
                     m._note(f"{name}: only {round(100 * got['share'])}% of your song matched, so part of it may not line up. Watch it.")
@@ -559,7 +672,7 @@ class XmasMusic:
              f"trim=0:{length:.3f},fade=t=in:st=0:d={fade:.2f},fade=t=out:st={length - fade:.3f}:d={fade:.2f},format=yuv420p[v]")
         a = f"[{1 if song else 0}:a:0]aresample=48000,apad,atrim=0:{length:.3f}" + ("" if song else f",afade=t=in:st=0:d=0.15,afade=t=out:st={length - fade:.3f}:d={fade:.2f}") + "[a]"
         cmd = quiet.nice([ff, "-nostdin", "-v", "error", "-y", "-ss", f"{max(0.0, at):.3f}", "-i", "file:" + str(src), *(["-i", song if song.startswith("http") else "file:" + song] if song else []),
-                          "-filter_complex", f"{v};{a}", "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "2", "-c:a", "aac", "-b:a", "192k", "-ac", "2",
+                          "-filter_complex", f"{v};{a}", "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "2", "-c:a", "aac", "-b:a", "256k", "-ac", "2",
                           "-t", f"{length:.3f}", "-movflags", "+faststart", str(work)])
         proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
         try:

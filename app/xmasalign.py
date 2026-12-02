@@ -154,7 +154,7 @@ def align(ffmpeg: str, ffprobe: str, song: str, video: str, tell=lambda s: None)
         if rough and rough["share"] >= 0.7 and rough["like"] > 0.6:
             break
     if not rough or rough["share"] < 0.3:
-        return {"why": "your song isn't in it, or it's a different recording"}
+        return {"why": "your song isn't in it, or it's a different recording", "differ": True}
     tell("lining it up")
     speed *= rough["rate"]
     a, b = stretched(picture(ffmpeg, song, FINE, ls), speed), picture(ffmpeg, video, FINE, lv)
