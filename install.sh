@@ -242,7 +242,7 @@ if ! "$APP_DIR/venv/bin/python" -c "import pip" >/dev/null 2>&1; then
   $SUDO python3 -m venv --clear "$APP_DIR/venv"
 fi
 install_reqs() {
-  $SUDO "$APP_DIR/venv/bin/pip" install -q --disable-pip-version-check -r "$APP_DIR/requirements.txt" &&
+  $SUDO "$APP_DIR/venv/bin/pip" install -q --disable-pip-version-check -r "$APP_DIR/requirements.txt" || return 1
   # YouTube changes often and old copies of yt-dlp stop working, so every install and update gets the newest,
   # with its scripts for YouTube's JavaScript challenges ("[default]") and Deno to run them: without those,
   # YouTube hands out only a few video links, and those often fail with "403: Forbidden"
