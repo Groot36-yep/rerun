@@ -235,7 +235,12 @@ $SUDO rm -rf "$APP_DIR/app.new"
 $SUDO cp -r "$SRC/app" "$APP_DIR/app.new"
 $SUDO cp "$SRC/requirements.txt" "$APP_DIR/requirements.txt"
 $SUDO find "$APP_DIR/app.new" -name __pycache__ -prune -exec rm -rf {} +
-[ -d "$APP_DIR/venv" ] || $SUDO python3 -m venv "$APP_DIR/venv"
+# Rerun's own Python. An Ubuntu upgrade that brings a new Python leaves it unable to find its
+# packages (or its Python gone altogether), so if it can't even load pip, build it again from scratch.
+if ! "$APP_DIR/venv/bin/python" -c "import pip" >/dev/null 2>&1; then
+  [ -d "$APP_DIR/venv" ] && info "Rerun's Python setup is out of date (Python was probably upgraded), so it's being rebuilt."
+  $SUDO python3 -m venv --clear "$APP_DIR/venv"
+fi
 install_reqs() {
   $SUDO "$APP_DIR/venv/bin/pip" install -q --disable-pip-version-check -r "$APP_DIR/requirements.txt" &&
   # YouTube changes often and old copies of yt-dlp stop working, so every install and update gets the newest,
@@ -249,10 +254,10 @@ install_reqs() {
 }
 if [ "$GUI" = 1 ]; then
   install_reqs 2>&1 | zenity --progress --pulsate --auto-close --no-cancel --title="$TITLE" --width=420 --text="Setting up Rerun…" 2>/dev/null || true
-  $SUDO "$APP_DIR/venv/bin/python" -c "import fastapi, uvicorn, httpx, PIL" || die "Couldn't install Rerun's parts. Check your internet connection and try again."
 else
   install_reqs
 fi
+$SUDO "$APP_DIR/venv/bin/python" -c "import fastapi, uvicorn, httpx, PIL" || die "Couldn't install Rerun's parts. Check your internet connection and try again."
 [ "$WAS_RUNNING" = 1 ] && $SUDO systemctl stop rerun
 $SUDO rm -rf "$APP_DIR/app.prev"
 [ -d "$APP_DIR/app" ] && $SUDO mv "$APP_DIR/app" "$APP_DIR/app.prev"
